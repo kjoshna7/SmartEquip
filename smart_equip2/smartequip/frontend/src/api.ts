@@ -1,0 +1,472 @@
+import { BookingWorkflowAction, Equipment, EquipmentAvailability, EnquiryCreate, EnquiryResponse, User, UserRegister, CopilotResponse, FrontdeskStats, Review, ReviewCreate, AgriWeather, VillageDistanceResult } from './types';
+import { DEMO_EQUIPMENT, VILLAGES } from './data/equipment';
+
+export const API_BASE = "http://127.0.0.1:8000";
+
+export function getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const saved = localStorage.getItem('smartequip_user');
+  let token: string | undefined;
+  if (saved) {
+    try {
+      token = JSON.parse(saved).access_token;
+    } catch {
+      token = undefined;
+    }
+  }
+  return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+/**
+ * Checks API health and database connectivity
+ */
+export async function checkHealth(): Promise<{ status: string; hub?: string; database?: string; equipment_count?: number }> {
+  const response = await fetch(`${API_BASE}/api/health`, {
+    headers: { 'Accept': 'application/json' }
+  });
+  if (!response.ok) {
+    throw new Error(`API health check failed: ${response.statusText}`);
+  }
+  return response.json();
+}
+
+/**
+ * Demo 1-click login for Renter (Farmer) or Lender (Equipment Owner)
+ */
+export async function demoLogin(role: 'renter' | 'lender' | 'frontdesk' | 'admin'): Promise<User> {
+  const response = await fetch(`${API_BASE}/api/auth/demo-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role })
+  });
+  if (!response.ok) {
+    throw new Error('Demo login failed.');
+  }
+  return response.json();
+}
+
+/**
+ * Standard email + password login
+ */
+export async function loginUser(email: string, password: string): Promise<User> {
+  const response = await fetch(`${API_BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: 'Login failed' }));
+    throw new Error(err.detail || 'Invalid credentials');
+  }
+  return response.json();
+}
+
+/**
+ * Register a new Farmer (Renter) or Equipment Owner (Lender)
+ */
+export async function registerUser(data: UserRegister): Promise<User> {
+  const response = await fetch(`${API_BASE}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: 'Registration failed' }));
+    throw new Error(err.detail || 'Registration failed');
+  }
+  return response.json();
+}
+
+/**
+ * Uploads machinery photograph from live camera capture or device gallery
+ */
+export async function uploadMachineryImage(fileOrBase64: File | string): Promise<string> {
+  let base64String = '';
+  if (typeof fileOrBase64 === 'string') {
+    base64String = fileOrBase64;
+  } else {
+    base64String = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(fileOrBase64);
+    });
+  }
+
+  const response = await fetch(`${API_BASE}/api/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image_base64: base64String })
+  });
+  if (!response.ok) {
+    throw new Error('Failed to upload image');
+  }
+  const data = await response.json();
+  return data.url;
+}
+
+/**
+ * Retrieves Bellary villages
+ */
+export async function getVillages(): Promise<string[]> {
+  try {
+    const res = await fetch(`${API_BASE}/api/villages`);
+    if (res.ok) {
+      const data = await res.json();
+      return ['All', ...data];
+    }
+  } catch (e) {
+    console.warn('Using local villages list', e);
+  }
+  return VILLAGES;
+}
+
+/**
+ * Retrieves equipment listings with optional search, category, and village filters
+ */
+export async function getEquipment(params?: {
+  q?: string;
+  category?: string;
+  subtype?: string;
+  tractor_type?: string;
+  village?: string;
+  crop?: string;
+  sort?: string;
+}): Promise<Equipment[]> {
+  try {
+    const url = new URL(`${API_BASE}/api/equipment`);
+    if (params?.q) url.searchParams.set('q', params.q);
+    if (params?.category && params.category !== 'All') url.searchParams.set('category', params.category);
+    
+    const subtypeVal = params?.subtype || params?.tractor_type;
+    if (subtypeVal && subtypeVal !== 'All' && !subtypeVal.startsWith('All')) {
+      url.searchParams.set('subtype', subtypeVal);
+    }
+    if (params?.village && params.village !== 'All') url.searchParams.set('village', params.village);
+    if (params?.crop) url.searchParams.set('crop', params.crop);
+    if (params?.sort) url.searchParams.set('sort', params.sort);
+
+    const response = await fetch(url.toString(), {
+      headers: { 'Accept': 'application/json' }
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch equipment: ${response.statusText}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.warn("Falling back to local Bellary mock equipment data.", error);
+    let items = [...DEMO_EQUIPMENT];
+    if (params?.category && params.category !== 'All') {
+      items = items.filter(e => e.category.toLowerCase() === params.category!.toLowerCase());
+    }
+    const subtypeVal = params?.subtype || params?.tractor_type;
+    if (subtypeVal && subtypeVal !== 'All' && !subtypeVal.startsWith('All')) {
+      const sLower = subtypeVal.toLowerCase();
+      items = items.filter(e => 
+        (e.equipment_subtype && e.equipment_subtype.toLowerCase().includes(sLower)) ||
+        (e.tractor_type && e.tractor_type.toLowerCase().includes(sLower))
+      );
+    }
+    if (params?.village && params.village !== 'All') {
+      items = items.filter(e => e.village.toLowerCase() === params.village!.toLowerCase());
+    }
+    if (params?.crop) {
+      const c = params.crop.toLowerCase();
+      items = items.filter(e => e.suitable_crops?.toLowerCase().includes(c));
+    }
+    if (params?.q) {
+      const q = params.q.toLowerCase();
+      items = items.filter(e =>
+        e.name.toLowerCase().includes(q) ||
+        e.description.toLowerCase().includes(q) ||
+        e.location.toLowerCase().includes(q) ||
+        e.village.toLowerCase().includes(q) ||
+        (e.equipment_subtype && e.equipment_subtype.toLowerCase().includes(q))
+      );
+    }
+    if (params?.sort === 'price_asc') {
+      items.sort((a, b) => a.rental_price_per_day - b.rental_price_per_day);
+    } else if (params?.sort === 'price_desc') {
+      items.sort((a, b) => b.rental_price_per_day - a.rental_price_per_day);
+    } else if (params?.sort === 'units_desc') {
+      items.sort((a, b) => b.units_available - a.units_available);
+    }
+    return items;
+  }
+}
+
+/**
+ * Retrieves details for a specific equipment item
+ */
+export async function getEquipmentById(id: number | string): Promise<Equipment> {
+  try {
+    const response = await fetch(`${API_BASE}/api/equipment/${id}`, {
+      headers: { 'Accept': 'application/json' }
+    });
+
+    if (!response.ok) {
+      throw new Error(`Equipment with ID ${id} not found.`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    const item = DEMO_EQUIPMENT.find(e => e.id === Number(id));
+    if (!item) {
+      throw new Error(`Equipment with ID ${id} not found.`);
+    }
+    return item;
+  }
+}
+
+export async function getEquipmentAvailability(id: number): Promise<EquipmentAvailability> {
+  const response = await fetch(`${API_BASE}/api/equipment/${id}/availability`);
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || 'Failed to load equipment availability.');
+  }
+  return response.json();
+}
+
+export async function updateEquipmentAvailability(
+  equipmentId: number,
+  ownerId: number,
+  startDate: string,
+  endDate: string,
+  availabilityStatus: 'booked' | 'available'
+): Promise<EquipmentAvailability> {
+  const response = await fetch(`${API_BASE}/api/equipment/${equipmentId}/availability`, {
+    method: 'PUT',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      owner_id: ownerId,
+      start_date: startDate,
+      end_date: endDate,
+      status: availabilityStatus
+    })
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || 'Failed to update equipment availability.');
+  }
+  return response.json();
+}
+
+/**
+ * Retrieves similar equipment of same category in Bellary district
+ */
+export async function getSimilarEquipment(id: number | string): Promise<Equipment[]> {
+  try {
+    const response = await fetch(`${API_BASE}/api/equipment/${id}/similar`);
+    if (response.ok) {
+      return await response.json();
+    }
+  } catch (e) {
+    console.warn('Error fetching similar equipment', e);
+  }
+  const curr = DEMO_EQUIPMENT.find(e => e.id === Number(id));
+  if (!curr) return [];
+  return DEMO_EQUIPMENT.filter(e => e.category === curr.category && e.id !== curr.id);
+}
+
+/**
+ * Submits a rental or purchase enquiry
+ */
+export async function submitEnquiry(enquiry: EnquiryCreate): Promise<EnquiryResponse> {
+  const response = await fetch(`${API_BASE}/api/enquiries`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    },
+    body: JSON.stringify(enquiry)
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(errData.detail || 'Failed to submit enquiry.');
+  }
+
+  return response.json();
+}
+
+/**
+ * Retrieves enquiries (filtered by user/role/owner if provided)
+ */
+export async function getEnquiries(userId?: number, role?: string, ownerId?: number): Promise<EnquiryResponse[]> {
+  const url = new URL(`${API_BASE}/api/enquiries`);
+  if (userId) url.searchParams.set('user_id', userId.toString());
+  if (role) url.searchParams.set('role', role);
+  if (ownerId) url.searchParams.set('owner_id', ownerId.toString());
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    return [];
+  }
+  return response.json();
+}
+
+export async function updateBookingWorkflow(
+  enquiryId: number,
+  actorId: number,
+  actorRole: User['role'],
+  action: BookingWorkflowAction,
+  options?: {
+    note?: string;
+    proposedStartDate?: string;
+    proposedRentalDays?: number;
+  }
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/enquiries/${enquiryId}/workflow`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      actor_id: actorId,
+      actor_role: actorRole,
+      action,
+      note: options?.note,
+      proposed_start_date: options?.proposedStartDate,
+      proposed_rental_days: options?.proposedRentalDays
+    })
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || 'Failed to update booking.');
+  }
+}
+
+/**
+ * Updates status of an enquiry (Confirmed, Dispatched, Cancelled)
+ */
+export async function updateEnquiryStatus(id: number, status: string): Promise<any> {
+  const response = await fetch(`${API_BASE}/api/enquiries/${id}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status })
+  });
+  return response.json();
+}
+
+/**
+ * Creates new equipment listing by Lender
+ */
+export async function createEquipmentListing(equipment: Partial<Equipment>, ownerId: number): Promise<Equipment> {
+  const response = await fetch(`${API_BASE}/api/equipment?owner_id=${ownerId}`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(equipment)
+  });
+  if (!response.ok) {
+    throw new Error('Failed to create equipment listing.');
+  }
+  return response.json();
+}
+
+/**
+ * Retrieves Front Desk operations stats
+ */
+export async function getFrontdeskStats(): Promise<FrontdeskStats> {
+  const response = await fetch(`${API_BASE}/api/frontdesk/stats`);
+  if (!response.ok) {
+    throw new Error('Failed to fetch frontdesk statistics.');
+  }
+  return response.json();
+}
+
+/**
+ * Bellary Agri Copilot chat assistant (Powered by Gemini AI and Kannada NLP engine)
+ */
+export async function askCopilot(message: string, village?: string, crop?: string, geminiKey?: string, userId?: number): Promise<CopilotResponse> {
+  const response = await fetch(`${API_BASE}/api/copilot/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message,
+      village,
+      crop,
+      user_id: userId,
+      gemini_api_key: geminiKey || localStorage.getItem('gemini_api_key') || undefined
+    })
+  });
+  if (!response.ok) {
+    throw new Error(`Copilot request failed (${response.status}). Check that the backend is running.`);
+  }
+  return response.json();
+}
+
+
+/**
+ * Retrieves Bellary daily agricultural weather & operational field advisories
+ */
+export async function getBellaryWeather(): Promise<AgriWeather> {
+  try {
+    const res = await fetch(`${API_BASE}/api/weather/bellary`);
+    if (res.ok) return await res.json();
+  } catch (e) {
+    console.warn("Weather API fallback", e);
+  }
+  return {
+    location: "Bellary District Hub • ಬಳ್ಳಾರಿ",
+    temp_c: 31,
+    condition: "Sunny & Clear (ಬಿಸಿಲು)",
+    humidity_pct: 38,
+    wind_speed_kmh: 8,
+    wind_direction: "NE (ಈಶಾನ್ಯ)",
+    soil_moisture_pct: 42,
+    rain_chance_pct: 5,
+    advisories: {
+      spraying: { status: "Optimal (ಉತ್ತಮ)", badge: "Safe Spraying", detail: "Low wind drift (<10 km/h). Safe for horizontal boom & orchard mist spraying in Siruguppa & Sandur." },
+      harvesting: { status: "Favorable (ಅನುಕೂಲ)", badge: "Active Harvesting", detail: "Dry field conditions and clear skies. Ideal for rubber-track & combine paddy harvesting." },
+      plowing: { status: "Ready (ಸಿದ್ಧ)", badge: "Prime Plowing", detail: "Moderate soil moisture. Great for 50+ HP heavy plowing, rotavators, and seed drilling." }
+    }
+  };
+}
+
+/**
+ * Calculates road distance, transit time, and haulage delivery cost between Bellary villages
+ */
+export async function getVillageDistance(origin: string, destination: string): Promise<VillageDistanceResult> {
+  try {
+    const url = `${API_BASE}/api/villages/distance?origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}`;
+    const res = await fetch(url);
+    if (res.ok) return await res.json();
+  } catch (e) {
+    console.warn("Distance API fallback", e);
+  }
+  return {
+    origin,
+    destination,
+    distance_km: 25,
+    transit_time_mins: 60,
+    estimated_delivery_fee: 625,
+    fuel_estimate_liters: 5.5
+  };
+}
+
+/**
+ * Retrieves verified farmer reviews for an equipment item
+ */
+export async function getEquipmentReviews(equipmentId: number): Promise<Review[]> {
+  try {
+    const res = await fetch(`${API_BASE}/api/equipment/${equipmentId}/reviews`);
+    if (res.ok) return await res.json();
+  } catch (e) {
+    console.warn("Reviews API fallback", e);
+  }
+  return [];
+}
+
+/**
+ * Submits a new review by a farmer
+ */
+export async function addEquipmentReview(equipmentId: number, review: ReviewCreate): Promise<Review> {
+  const res = await fetch(`${API_BASE}/api/equipment/${equipmentId}/reviews`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(review)
+  });
+  if (!res.ok) {
+    throw new Error('Failed to submit review');
+  }
+  return await res.json();
+}

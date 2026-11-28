@@ -1,0 +1,25 @@
+# Node
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+*.local
+.env
+backend/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+backend/__pycache__/
+backend/.venv/
+.venv/
+env/
+*.sqlite3
+
+# Editors and IDE
+.vscode/
+.idea/
+*.swp
+*.log
+.DS_Store
