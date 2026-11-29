@@ -5,6 +5,8 @@ frontend/dist/
 frontend/.env.local
 *.local
 .env
+.env.*
+!.env.example
 backend/.env
 
 # Python
