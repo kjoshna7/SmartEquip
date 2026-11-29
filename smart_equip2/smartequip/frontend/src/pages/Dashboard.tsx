@@ -39,7 +39,7 @@ import {
 } from '../api';
 import { BookingWorkflowAction, EnquiryResponse, Equipment, EquipmentAvailability } from '../types';
 import EquipmentCard from '../components/EquipmentCard';
-import { CATEGORIES, CATEGORY_SUBTYPES, VILLAGES } from '../data/equipment';
+import { CATEGORIES, CATEGORY_SUBTYPES, getDefaultEquipmentImage, VILLAGES } from '../data/equipment';
 
 const toDateInputValue = (value: Date) => [
   value.getFullYear(),
@@ -262,7 +262,7 @@ export const Dashboard: React.FC = () => {
     if (!user) return;
 
     setUploadingImage(true);
-    let finalImageUrl = 'https://images.unsplash.com/photo-1592982537447-7440770cbfc9?auto=format&fit=crop&w=800&q=80';
+    let finalImageUrl = getDefaultEquipmentImage(newEquipCategory);
 
     try {
       // 1. Upload image if provided

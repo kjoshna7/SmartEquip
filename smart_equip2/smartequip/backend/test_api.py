@@ -21,6 +21,18 @@ cursor.execute("SELECT COUNT(*) as count FROM equipment")
 count = cursor.fetchone()["count"]
 print(f"2. Equipment count: {count} (Expected: 8)")
 assert count == 8
+equipment_images = [item["image_url"] for item in main.get_equipment()]
+assert all(image.startswith("/images/equipment/") for image in equipment_images)
+for image in equipment_images:
+    image_path = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "frontend",
+        "public",
+        image.lstrip("/\\")
+    )
+    assert os.path.isfile(image_path), f"Equipment image is missing: {image}"
+print("2a. Seeded equipment uses existing local equipment photos.")
 conn.close()
 
 # Test root

@@ -25,6 +25,19 @@ export const CATEGORIES = [
   'Water pump'
 ];
 
+export const CATEGORY_DEFAULT_IMAGES: Record<string, string> = {
+  Tractor: '/images/equipment/john_deere_tractor.jpg',
+  Harvester: '/images/equipment/claas_combine.jpg',
+  'Power tiller': '/images/equipment/vst_shakti_tiller.jpg',
+  'Seed drill': '/images/equipment/monosem_planter.jpg',
+  Rotavator: '/images/equipment/rotavator.jpg',
+  Sprayer: '/images/equipment/boom_sprayer.jpg',
+  'Water pump': '/images/equipment/borewell_water_pump.jpg'
+};
+
+export const getDefaultEquipmentImage = (category: string): string =>
+  CATEGORY_DEFAULT_IMAGES[category] || CATEGORY_DEFAULT_IMAGES.Tractor;
+
 export const CATEGORY_SUBTYPES: Record<string, string[]> = {
   'Tractor': [
     'All Tractor Types',
@@ -214,7 +227,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 760000,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: '/images/equipment/eicher_tractor.jpg',
+    image_url: '/images/equipment/powertrac_tractor.jpg',
     owner_name: 'Kotresh Doddamani',
     owner_phone: '+91 99455 66778',
     owner_id: 2
@@ -413,7 +426,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 225000,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: "/images/equipment/riding_power_tiller.jpg",
+    image_url: "/images/equipment/power_tiller.jpg",
     owner_name: 'Kotresh Doddamani',
     owner_phone: '+91 99455 66778',
     owner_id: 2
@@ -471,7 +484,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 82000,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: "/images/equipment/seed_drill.jpg",
+    image_url: "/images/equipment/monosem_planter.jpg",
     owner_name: 'Hampanna Badiger',
     owner_phone: '+91 97311 88990',
     owner_id: 2
@@ -498,7 +511,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 115000,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: "/images/equipment/seed_drill_pneumatic.jpg",
+    image_url: "/images/equipment/monosem_planter.jpg",
     owner_name: 'Nagaraj Swamy',
     owner_phone: '+91 98440 44556',
     owner_id: 2
@@ -728,7 +741,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 38500,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: "/images/equipment/diesel_water_pump.jpg",
+    image_url: "/images/equipment/borewell_water_pump.jpg",
     owner_name: 'Devendrappa',
     owner_phone: '+91 94489 33221',
     owner_id: 2
@@ -782,7 +795,7 @@ export const DEMO_EQUIPMENT: Equipment[] = [
     purchase_price: 29500,
     is_available_for_rent: true,
     is_available_for_purchase: true,
-    image_url: "/images/equipment/water_pump.jpg",
+    image_url: "/images/equipment/borewell_water_pump.jpg",
     owner_name: 'Hampanna Badiger',
     owner_phone: '+91 97311 88990',
     owner_id: 2

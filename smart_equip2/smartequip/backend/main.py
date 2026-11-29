@@ -27,7 +27,6 @@ import hashlib
 import hmac
 import secrets
 from dotenv import load_dotenv
-from copilot import router as copilot_router
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "smartequip.db")
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
@@ -36,12 +35,38 @@ logger = logging.getLogger("smartequip.notifications")
 copilot_logger = logging.getLogger("smartequip.copilot")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+CATEGORY_DEFAULT_IMAGES = {
+    "tractor": "/images/equipment/john_deere_tractor.jpg",
+    "harvester": "/images/equipment/claas_combine.jpg",
+    "power tiller": "/images/equipment/vst_shakti_tiller.jpg",
+    "seed drill": "/images/equipment/monosem_planter.jpg",
+    "rotavator": "/images/equipment/rotavator.jpg",
+    "sprayer": "/images/equipment/boom_sprayer.jpg",
+    "water pump": "/images/equipment/borewell_water_pump.jpg",
+}
+
+DEMO_EQUIPMENT_IMAGE_FIXES = (
+    ("Claas Crop Tiger 30 Rubber-Track Paddy Harvester", "/images/equipment/claas_combine.jpg"),
+    ("Powertrac 9.9HP Power Tiller", "/images/equipment/vst_shakti_tiller.jpg"),
+    ("Shakti 11-Tyne Broad Bed Furrow (BBF) Seed Planter", "/images/equipment/monosem_planter.jpg"),
+    ("Shaktiman Semi Champion 7ft Heavy Duty Rotavator", "/images/equipment/rotavator.jpg"),
+    ("Neptune BS-12 16-ft Horizontal Boom Field Sprayer", "/images/equipment/boom_sprayer.jpg"),
+    ("CRI 7.5HP High-Discharge River Canal Lifting Pump", "/images/equipment/borewell_water_pump.jpg"),
+)
+
+
+def _default_equipment_image(category: str) -> str:
+    return CATEGORY_DEFAULT_IMAGES.get(
+        category.strip().lower(),
+        CATEGORY_DEFAULT_IMAGES["tractor"],
+    )
+
+
 app = FastAPI(
     title="SmartEquip Bellary Hub API 🌾",
     description="Agricultural Equipment Rental & Purchase Platform tailored for Bellary district villages",
     version="2.3.0"
 )
-app.include_router(copilot_router)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 app.add_middleware(
@@ -390,6 +415,13 @@ def init_db():
             ))
     conn.commit()
 
+    cursor.executemany("""
+    UPDATE equipment
+    SET image_url = ?
+    WHERE name = ? AND image_url LIKE 'https://images.unsplash.com/%'
+    """, [(image_url, name) for name, image_url in DEMO_EQUIPMENT_IMAGE_FIXES])
+    conn.commit()
+
     # Normalize the seed inventory so repeated app startups do not keep adding equipment rows.
     cursor.execute("SELECT COUNT(*) as count FROM equipment")
     equipment_count = cursor.fetchone()["count"]
@@ -441,7 +473,7 @@ def init_db():
                 3800.0,
                 1850000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/claas_combine.jpg",
                 "harvester_track",
                 "Manjunath Gowda",
                 "+91 98450 33445", 2
@@ -465,7 +497,7 @@ def init_db():
                 780.0,
                 145000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/vst_shakti_tiller.jpg",
                 "power_tiller",
                 "Rudrappa Shettar",
                 "+91 94481 77889", 2
@@ -489,7 +521,7 @@ def init_db():
                 480.0,
                 98000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/monosem_planter.jpg",
                 "drill_bbf",
                 "Somappa Nayak",
                 "+91 97422 33441", 2
@@ -513,7 +545,7 @@ def init_db():
                 650.0,
                 128000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1625246333195-78d9c38ad449?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/rotavator.jpg",
                 "rotavator_heavy",
                 "Vijaykumar Kulkarni",
                 "+91 94490 66771", 2
@@ -537,7 +569,7 @@ def init_db():
                 350.0,
                 46000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1597916829826-02e5bb4a54e0?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/boom_sprayer.jpg",
                 "sprayer_boom",
                 "Manjunath Gowda",
                 "+91 98450 33445", 2
@@ -585,7 +617,7 @@ def init_db():
                 450.0,
                 64000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/borewell_water_pump.jpg",
                 "pump_highflow",
                 "Veerabhadrappa",
                 "+91 99001 22334", 2
@@ -733,7 +765,7 @@ def init_db():
                 1400.0,
                 760000.0,
                 1, 1,
-                "/images/equipment/eicher_tractor.jpg",
+                "/images/equipment/powertrac_tractor.jpg",
                 "tractor_eicher",
                 "Kotresh Doddamani",
                 "+91 99455 66778", 2
@@ -812,7 +844,7 @@ def init_db():
                 3800.0,
                 1850000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/claas_combine.jpg",
                 "harvester_track",
                 "Manjunath Gowda",
                 "+91 98450 33445", 2
@@ -837,7 +869,7 @@ def init_db():
                 4200.0,
                 2350000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/combine_harvester.jpg",
                 "harvester_combine",
                 "Veerabhadrappa",
                 "+91 99001 22334", 2
@@ -862,7 +894,7 @@ def init_db():
                 3400.0,
                 1620000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/paddy_harvester.jpg",
                 "harvester_compact",
                 "Basavaraj Patil",
                 "+91 94482 11223", 1
@@ -891,7 +923,7 @@ def init_db():
                 550.0,
                 195000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/vst_shakti_tiller.jpg",
                 "tiller_rotary",
                 "Basavaraj Patil",
                 "+91 94482 11223", 1
@@ -916,7 +948,7 @@ def init_db():
                 650.0,
                 225000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/power_tiller.jpg",
                 "tiller_seated",
                 "Kotresh Doddamani",
                 "+91 99455 66778", 2
@@ -941,7 +973,7 @@ def init_db():
                 400.0,
                 68000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1589923188900-85dae523342b?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/mini_power_weeder.jpg",
                 "tiller_weeder",
                 "Somappa Nayak",
                 "+91 97422 33441", 2
@@ -970,7 +1002,7 @@ def init_db():
                 400.0,
                 82000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/monosem_planter.jpg",
                 "drill_zerotill",
                 "Hampanna Badiger",
                 "+91 97311 88990", 2
@@ -995,7 +1027,7 @@ def init_db():
                 500.0,
                 115000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/monosem_planter.jpg",
                 "drill_planter",
                 "Nagaraj Swamy",
                 "+91 98440 44556", 2
@@ -1020,7 +1052,7 @@ def init_db():
                 480.0,
                 98000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1500937386664-56d1dfef3854?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/monosem_planter.jpg",
                 "drill_bbf",
                 "Somappa Nayak",
                 "+91 97422 33441", 2
@@ -1049,7 +1081,7 @@ def init_db():
                 650.0,
                 128000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1625246333195-78d9c38ad449?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/rotavator.jpg",
                 "rotavator_heavy",
                 "Vijaykumar Kulkarni",
                 "+91 94490 66771", 2
@@ -1074,7 +1106,7 @@ def init_db():
                 600.0,
                 118000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1625246333195-78d9c38ad449?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/kuhn_rotavator.jpg",
                 "rotavator_puddler",
                 "Somappa Nayak",
                 "+91 97422 33441", 2
@@ -1099,7 +1131,7 @@ def init_db():
                 500.0,
                 98000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1625246333195-78d9c38ad449?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/howard_rotavator.jpg",
                 "rotavator_compact",
                 "Rajashekar Reddy",
                 "+91 98800 99887", 2
@@ -1129,7 +1161,7 @@ def init_db():
                 350.0,
                 46000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1597916829826-02e5bb4a54e0?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/boom_sprayer.jpg",
                 "sprayer_boom",
                 "Manjunath Gowda",
                 "+91 98450 33445", 2
@@ -1154,7 +1186,7 @@ def init_db():
                 450.0,
                 78000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1597916829826-02e5bb4a54e0?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/tractor_mounted_sprayer.jpg",
                 "sprayer_htp",
                 "Shivakumar Meti",
                 "+91 99160 55443", 2
@@ -1179,7 +1211,7 @@ def init_db():
                 400.0,
                 62000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1597916829826-02e5bb4a54e0?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/orchard_mist_sprayer.jpg",
                 "sprayer_mist",
                 "Rajashekar Reddy",
                 "+91 98800 99887", 2
@@ -1209,7 +1241,7 @@ def init_db():
                 300.0,
                 38500.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/borewell_water_pump.jpg",
                 "pump_diesel",
                 "Devendrappa",
                 "+91 94489 33221", 2
@@ -1234,7 +1266,7 @@ def init_db():
                 450.0,
                 64000.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/borewell_water_pump.jpg",
                 "pump_highflow",
                 "Veerabhadrappa",
                 "+91 99001 22334", 2
@@ -1259,7 +1291,7 @@ def init_db():
                 250.0,
                 29500.0,
                 1, 1,
-                "https://images.unsplash.com/photo-1586771107445-d3ca888129ff?auto=format&fit=crop&w=800&q=80",
+                "/images/equipment/borewell_water_pump.jpg",
                 "pump_portable",
                 "Hampanna Badiger",
                 "+91 97311 88990", 2
@@ -2100,7 +2132,7 @@ def create_equipment(data: EquipmentCreate, owner_id: Optional[int] = None, auth
 
     location = f"{data.village}, Bellary District"
     specs_json = json.dumps(data.specifications or {})
-    final_img = data.image_url or "https://images.unsplash.com/photo-1592982537447-7440770cbfc9?auto=format&fit=crop&w=800&q=80"
+    final_img = data.image_url or _default_equipment_image(data.category)
 
     cursor.execute("""
     INSERT INTO equipment (
