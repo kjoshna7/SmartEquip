@@ -1,4 +1,4 @@
-import { BookingWorkflowAction, Equipment, EquipmentAvailability, EnquiryCreate, EnquiryResponse, User, UserRegister, CopilotResponse, FrontdeskStats, Review, ReviewCreate, AgriWeather, VillageDistanceResult } from './types';
+import { BookingWorkflowAction, Equipment, EquipmentAvailability, EnquiryCreate, EnquiryResponse, User, UserRegister, CopilotResponse, FrontdeskStats, Review, ReviewCreate, AgriWeather, VillageDistanceResult, OwnerDocumentType, OwnerEquipmentMedia, OwnerInsights, OwnerPaymentsData, OwnerVerification, OwnerVerificationQueueItem, SeasonalRate, MaintenanceRecord } from './types';
 import { DEMO_EQUIPMENT, VILLAGES } from './data/equipment';
 
 export const API_BASE = "http://127.0.0.1:8000";
@@ -32,7 +32,7 @@ export async function checkHealth(): Promise<{ status: string; hub?: string; dat
 /**
  * Demo 1-click login for Renter (Farmer) or Lender (Equipment Owner)
  */
-export async function demoLogin(role: 'renter' | 'lender' | 'frontdesk' | 'admin'): Promise<User> {
+export async function demoLogin(role: 'renter' | 'lender' | 'frontdesk'): Promise<User> {
   const response = await fetch(`${API_BASE}/api/auth/demo-login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -81,9 +81,14 @@ export async function registerUser(data: UserRegister): Promise<User> {
  */
 export async function uploadMachineryImage(fileOrBase64: File | string): Promise<string> {
   let base64String = '';
+  let mimeType = 'image/jpeg';
   if (typeof fileOrBase64 === 'string') {
     base64String = fileOrBase64;
+    if (fileOrBase64.startsWith('data:')) {
+      mimeType = fileOrBase64.slice(5, fileOrBase64.indexOf(';')).toLowerCase();
+    }
   } else {
+    mimeType = fileOrBase64.type || mimeType;
     base64String = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result as string);
@@ -94,11 +99,12 @@ export async function uploadMachineryImage(fileOrBase64: File | string): Promise
 
   const response = await fetch(`${API_BASE}/api/upload`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ image_base64: base64String })
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ image_base64: base64String, mime_type: mimeType })
   });
   if (!response.ok) {
-    throw new Error('Failed to upload image');
+    const error = await response.json().catch(() => ({ detail: response.statusText }));
+    throw new Error(error.detail || 'Failed to upload image');
   }
   const data = await response.json();
   return data.url;
@@ -350,8 +356,8 @@ export async function updateEnquiryStatus(id: number, status: string): Promise<a
 /**
  * Creates new equipment listing by Lender
  */
-export async function createEquipmentListing(equipment: Partial<Equipment>, ownerId: number): Promise<Equipment> {
-  const response = await fetch(`${API_BASE}/api/equipment?owner_id=${ownerId}`, {
+export async function createEquipmentListing(equipment: Partial<Equipment>): Promise<Equipment> {
+  const response = await fetch(`${API_BASE}/api/equipment`, {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(equipment)
@@ -469,4 +475,240 @@ export async function addEquipmentReview(equipmentId: number, review: ReviewCrea
     throw new Error('Failed to submit review');
   }
   return await res.json();
+}
+
+async function throwOwnerApiError(response: Response, fallback: string): Promise<never> {
+  const error = await response.json().catch(() => ({ detail: response.statusText }));
+  throw new Error(error.detail || fallback);
+}
+
+async function fileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Could not read the selected file.'));
+    };
+    reader.onerror = () => reject(new Error('Could not read the selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function getOwnerEquipment(): Promise<Equipment[]> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment`, { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load your listings.');
+  return response.json();
+}
+
+export async function updateOwnerEquipment(
+  equipmentId: number,
+  changes: Partial<Equipment>
+): Promise<Equipment> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}`, {
+    method: 'PUT',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(changes)
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not update this listing.');
+  return response.json();
+}
+
+export async function setOwnerEquipmentActive(
+  equipmentId: number,
+  isActive: boolean
+): Promise<Equipment> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/status`, {
+    method: 'PATCH',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ is_active: isActive })
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not change listing status.');
+  return response.json();
+}
+
+export async function deleteOwnerEquipment(equipmentId: number): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not delete this listing.');
+}
+
+export async function getOwnerVerification(): Promise<OwnerVerification> {
+  const response = await fetch(`${API_BASE}/api/owner/verification`, { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load verification status.');
+  return response.json();
+}
+
+export async function submitOwnerVerification(
+  documentType: OwnerDocumentType,
+  file: File
+): Promise<OwnerVerification> {
+  const response = await fetch(`${API_BASE}/api/owner/verification`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      document_type: documentType,
+      filename: file.name,
+      mime_type: file.type,
+      file_base64: await fileAsDataUrl(file)
+    })
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not submit owner verification.');
+  return response.json();
+}
+
+export async function getPendingOwnerVerifications(): Promise<OwnerVerificationQueueItem[]> {
+  const response = await fetch(`${API_BASE}/api/admin/owner-verifications`, { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load verification requests.');
+  return response.json();
+}
+
+export async function reviewOwnerVerification(
+  verificationId: number,
+  status: 'approved' | 'rejected',
+  note?: string
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/admin/owner-verifications/${verificationId}/review`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ status, note })
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not review this submission.');
+}
+
+export async function downloadOwnerDocument(path: string): Promise<string> {
+  const response = await fetch(new URL(path, API_BASE), { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not access the private document.');
+  return URL.createObjectURL(await response.blob());
+}
+
+export async function getOwnerEquipmentMedia(equipmentId: number): Promise<OwnerEquipmentMedia[]> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/media`, {
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load listing files.');
+  return response.json();
+}
+
+export async function uploadOwnerEquipmentMedia(
+  equipmentId: number,
+  file: File,
+  kind: OwnerEquipmentMedia['kind']
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/media`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      kind,
+      filename: file.name,
+      mime_type: file.type,
+      file_base64: await fileAsDataUrl(file)
+    })
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not upload this file.');
+}
+
+export async function deleteOwnerEquipmentMedia(mediaId: number): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/media/${mediaId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not delete this file.');
+}
+
+export async function getOwnerSeasonalRates(equipmentId: number): Promise<SeasonalRate[]> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/seasonal-rates`, {
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load seasonal rates.');
+  return response.json();
+}
+
+export async function getPublicSeasonalRates(equipmentId: number): Promise<Array<Omit<SeasonalRate, 'id'>>> {
+  const response = await fetch(`${API_BASE}/api/equipment/${equipmentId}/seasonal-rates`);
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load seasonal prices.');
+  return response.json();
+}
+
+export async function addOwnerSeasonalRate(
+  equipmentId: number,
+  rate: Omit<SeasonalRate, 'id'>
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/seasonal-rates`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(rate)
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not add this seasonal price.');
+}
+
+export async function deleteOwnerSeasonalRate(rateId: number): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/seasonal-rates/${rateId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not delete this seasonal price.');
+}
+
+export async function getOwnerMaintenance(equipmentId: number): Promise<MaintenanceRecord[]> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/maintenance`, {
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load maintenance history.');
+  return response.json();
+}
+
+export async function addOwnerMaintenance(
+  equipmentId: number,
+  record: Omit<MaintenanceRecord, 'id'>
+): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/equipment/${equipmentId}/maintenance`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(record)
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not add the maintenance record.');
+}
+
+export async function deleteOwnerMaintenance(recordId: number): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/maintenance/${recordId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not delete this maintenance record.');
+}
+
+export async function getOwnerInsights(): Promise<OwnerInsights> {
+  const response = await fetch(`${API_BASE}/api/owner/insights`, { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load owner statistics.');
+  return response.json();
+}
+
+export async function getOwnerPayments(): Promise<OwnerPaymentsData> {
+  const response = await fetch(`${API_BASE}/api/owner/payments`, { headers: getAuthHeaders() });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load payment records.');
+  return response.json();
+}
+
+export async function addOwnerPayment(payment: {
+  enquiry_id: number;
+  amount: number;
+  paid_at: string;
+  note?: string;
+}): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/payments`, {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payment)
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not record this payment.');
+}
+
+export async function deleteOwnerPayment(paymentId: number): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/owner/payments/${paymentId}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  if (!response.ok) return throwOwnerApiError(response, 'Could not delete this payment record.');
 }

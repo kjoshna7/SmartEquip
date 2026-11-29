@@ -50,18 +50,24 @@ The application uses a **React + TypeScript + Vite** frontend, a **Python FastAP
 - **Equipment Details Page**:
   - High-resolution imagery
   - Technical specifications (engine power, fuel capacity, transmission, condition)
-  - Verified owner & custodian contact info
+  - Owner verification status and custodian contact info
   - Sticky interactive enquiry form with live rental cost calculation
 - **Availability Calendar**: Equipment owners can mark date ranges booked or available from their dashboard; rental requests cannot overlap booked dates or active rental requests.
 - **Booking Workflow**: Owners can accept or decline requests, or propose alternative rental dates. Farmers can confirm or decline proposals, and cancel requests before dispatch. Booking status changes are timestamped and recorded in an update history.
+- **Equipment Owner Marketplace**: Owners can submit Aadhaar, PAN, or farm-registration proof for administrator review; public listings show the actual verification status; owners can create, edit, pause, and remove listings; upload multiple public listing photos and private inspection documents; set date-based rental prices; track booking performance and ratings; maintain service histories; and manually record received payments for completed bookings.
 - **Live Backend Status Indicator**: Header pill displays connection status with FastAPI (`API Connected` / `Local Mode`).
 
 ### Backend (Python FastAPI)
 - **RESTful API**: Fast and asynchronous endpoints built with FastAPI.
 - **SQLite Database**: Persistent relational storage (`smartequip.db`).
-- **Auto-Initialization & Demo Seeding**: Tables and 8 realistic agricultural machinery items are seeded automatically on first startup.
+- **Auto-Initialization & Demo Seeding**: Tables are initialized on startup; demo users and machinery are seeded only when `APP_ENV=development` or `APP_ENV=test`.
 - **Input Validation**: Strict request validation using Pydantic schemas.
 - **Automatic Swagger UI Docs**: Interactive API documentation available at `http://127.0.0.1:8000/docs`.
+- **Owner Operations**: Authenticated owner APIs manage listing lifecycle, private verification submissions, seasonal rates, inspection records, and maintenance history. Administrator-only endpoints review owner submissions.
+
+Verification files are stored separately from public listing uploads and are served only through authenticated owner/administrator endpoints. The app does not collect Aadhaar or PAN numbers as text. Payment entries are manually entered by owners and are not confirmed by a payment provider. This local-development workflow is not a substitute for a production identity-verification provider or a production data-retention/security policy.
+
+To create an administrator for a local database, run `python provision_admin.py` from the `backend` directory. The command creates a new administrator using a password entered in the terminal; there is no seeded administrator account or administrator demo login. Administrators sign in through the standard email/password form. Demo login is disabled unless `APP_ENV` is explicitly set to `development` or `test`; production startup also deactivates legacy accounts that still use the known demo credentials.
 
 ---
 
@@ -171,9 +177,10 @@ npm install
 SmartEquip runs with the backend and frontend in separate terminals:
 
 ### Terminal 1: Start the Backend (FastAPI)
-```bash
+```powershell
 cd backend
 .\.venv\Scripts\Activate.ps1
+$env:APP_ENV = "development"
 python -m uvicorn main:app --reload --port 8000
 ```
 - **API Base URL**: `http://127.0.0.1:8000`
@@ -200,6 +207,16 @@ Open the URL shown in your terminal (typically `http://localhost:5173` or `http:
 | `GET` | `/api/equipment/{id}`| Retrieves details for a single machinery item |
 | `GET` | `/api/equipment/{id}/availability` | Retrieves dates that are booked or held by active rental requests |
 | `PUT` | `/api/equipment/{id}/availability` | Lets the equipment owner mark a date range booked or available |
+| `GET` | `/api/owner/equipment` | Retrieves the signed-in owner's active and paused listings |
+| `GET` / `POST` | `/api/owner/verification` | Retrieves or submits owner verification status and proof |
+| `GET` | `/api/admin/owner-verifications` | Lists pending verification submissions for administrators |
+| `POST` | `/api/admin/owner-verifications/{id}/review` | Approves or rejects an owner verification submission |
+| `GET` | `/api/owner/insights` | Retrieves listing, booking, estimated completed value, recorded payments, and rating statistics |
+| `GET` / `POST` | `/api/owner/payments` | Lists owner-entered payment records and records payments against completed bookings |
+| `DELETE` | `/api/owner/payments/{payment_id}` | Removes an owner’s payment record |
+| `GET` / `POST` | `/api/owner/equipment/{id}/media` | Lists or uploads equipment photos and private inspection documents |
+| `GET` / `POST` | `/api/owner/equipment/{id}/seasonal-rates` | Lists or creates date-based rental prices |
+| `GET` / `POST` | `/api/owner/equipment/{id}/maintenance` | Lists or adds maintenance history |
 | `POST`| `/api/enquiries` | Submits a rental or purchase enquiry with cost calculation |
 | `GET` | `/api/enquiries` | Retrieves all registered enquiries (for review) |
 | `POST` | `/api/enquiries/{id}/workflow` | Applies owner/renter booking actions and records status history |
@@ -241,6 +258,7 @@ SmartEquip stores data in SQLite at `backend/smartequip.db`.
 The application automatically creates and manages two tables:
 1. **`equipment`**: Stores machinery specifications, categories, rental rates, purchase prices, locations, and custodian contact information.
 2. **`enquiries`**: Stores farmer submissions, enquiry type (`Rental` or `Purchase`), requested start dates, durations, and calculated estimated costs.
+3. **Owner marketplace tables**: Store verification status and private-file references, listing media references, seasonal prices, and equipment maintenance records. Uploaded verification and inspection files are kept under the ignored `backend/private_uploads/` directory, not the public `/uploads` directory.
 
 ---
 

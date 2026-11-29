@@ -8,6 +8,7 @@ frontend/.env.local
 .env.*
 !.env.example
 backend/.env
+backend/private_uploads/
 
 # Python
 __pycache__/

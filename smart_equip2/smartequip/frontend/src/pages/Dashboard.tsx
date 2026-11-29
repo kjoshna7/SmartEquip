@@ -29,7 +29,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import {
   getEnquiries,
-  getEquipment,
+  getOwnerEquipment,
   createEquipmentListing,
   updateEnquiryStatus,
   uploadMachineryImage,
@@ -39,6 +39,7 @@ import {
 } from '../api';
 import { BookingWorkflowAction, EnquiryResponse, Equipment, EquipmentAvailability } from '../types';
 import EquipmentCard from '../components/EquipmentCard';
+import OwnerMarketplace from '../components/OwnerMarketplace';
 import { CATEGORIES, CATEGORY_SUBTYPES, getDefaultEquipmentImage, VILLAGES } from '../data/equipment';
 
 const toDateInputValue = (value: Date) => [
@@ -108,18 +109,14 @@ export const Dashboard: React.FC = () => {
     if (!user) return;
     setLoading(true);
     try {
-      const [enqs, allEquip] = await Promise.all([
+      const [enqs, ownedEquip] = await Promise.all([
         getEnquiries(user.id, user.role, user.role === 'lender' ? user.id : undefined),
-        getEquipment()
+        user.role === 'lender' ? getOwnerEquipment() : Promise.resolve([])
       ]);
       setEnquiries(enqs);
 
       if (user.role === 'lender') {
-        setMyEquipment(
-          allEquip.filter(
-            (e) => e.owner_id === user.id || e.village.toLowerCase() === user.village.toLowerCase()
-          )
-        );
+        setMyEquipment(ownedEquip);
       }
     } catch (e) {
       console.error('Failed to load dashboard data:', e);
@@ -293,8 +290,7 @@ export const Dashboard: React.FC = () => {
           },
           owner_name: user.name,
           owner_phone: user.phone
-        },
-        user.id
+        }
       );
 
       setActionSuccess('Machinery successfully published! Farmers in Bellary can now view and request rental.');
@@ -424,7 +420,7 @@ export const Dashboard: React.FC = () => {
             <div className="dashboard-user-info">
               <div className="user-role-badge-row">
                 <span className={`badge ${isRenter ? 'badge-renter' : 'badge-lender'}`}>
-                  {isRenter ? '👨‍🌾 Farmer / Renter (ರೈತರು)' : '🚜 Equipment Owner / Lender (ಯಂತ್ರ ಮಾಲೀಕರು)'}
+                  {isRenter ? '👨‍🌾 Farmer / Renter (ರೈತರು)' : isLender ? '🚜 Equipment Owner / Lender (ಯಂತ್ರ ಮಾಲೀಕರು)' : 'Administrator'}
                 </span>
                 <span className="village-tag">📍 {user.village} Hub, Bellary</span>
               </div>
@@ -450,6 +446,7 @@ export const Dashboard: React.FC = () => {
       </div>
 
       <div className="section-container dashboard-main">
+        {user.role === 'admin' && <OwnerMarketplace />}
         {actionSuccess && (
           <div className="alert alert-success mb-6">
             <CheckCircle2 size={18} />
@@ -681,6 +678,7 @@ export const Dashboard: React.FC = () => {
             ======================================================== */}
         {isLender && (
           <div className="lender-dashboard-view">
+            <OwnerMarketplace />
             {/* KPI Banner */}
             <div className="lender-stats-banner">
               <div className="lender-stat-box">

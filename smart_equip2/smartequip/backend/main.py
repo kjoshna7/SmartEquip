@@ -7,6 +7,7 @@ Backend REST API built with FastAPI, SQLite, and Pydantic.
 from fastapi import FastAPI, HTTPException, Query, status, File, UploadFile, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any, Literal
 import sqlite3
@@ -30,10 +31,18 @@ from dotenv import load_dotenv
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "smartequip.db")
 UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
+PRIVATE_UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "private_uploads")
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 logger = logging.getLogger("smartequip.notifications")
 copilot_logger = logging.getLogger("smartequip.copilot")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(PRIVATE_UPLOAD_DIR, exist_ok=True)
+MAX_OWNER_UPLOAD_BYTES = 10 * 1024 * 1024
+DEMO_ENVIRONMENTS = {"development", "test"}
+
+
+def _demo_mode_enabled() -> bool:
+    return os.getenv("APP_ENV", "").strip().lower() in DEMO_ENVIRONMENTS
 
 CATEGORY_DEFAULT_IMAGES = {
     "tractor": "/images/equipment/john_deere_tractor.jpg",
@@ -241,6 +250,83 @@ def init_db():
         FOREIGN KEY (owner_id) REFERENCES users(id)
     );
     """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS owner_verifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL UNIQUE,
+        document_type TEXT NOT NULL CHECK (document_type IN ('aadhaar', 'pan', 'farm_registration')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+        stored_file TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at TIMESTAMP,
+        reviewed_by INTEGER,
+        review_note TEXT,
+        FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (reviewed_by) REFERENCES users(id)
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS equipment_media (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipment_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('photo', 'inspection')),
+        stored_file TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (equipment_id) REFERENCES equipment(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS seasonal_rates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipment_id INTEGER NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        daily_price REAL NOT NULL CHECK (daily_price > 0),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (equipment_id) REFERENCES equipment(id) ON DELETE CASCADE,
+        CHECK (end_date >= start_date)
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS maintenance_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipment_id INTEGER NOT NULL,
+        service_date TEXT NOT NULL,
+        details TEXT NOT NULL,
+        cost REAL NOT NULL DEFAULT 0 CHECK (cost >= 0),
+        next_due_date TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (equipment_id) REFERENCES equipment(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS owner_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        enquiry_id INTEGER NOT NULL,
+        owner_id INTEGER NOT NULL,
+        amount REAL NOT NULL CHECK (amount > 0),
+        paid_at TEXT NOT NULL,
+        note TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (enquiry_id) REFERENCES enquiries(id),
+        FOREIGN KEY (owner_id) REFERENCES users(id)
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipment_id INTEGER NOT NULL,
+        farmer_name TEXT NOT NULL,
+        farmer_village TEXT NOT NULL,
+        rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        comment TEXT NOT NULL,
+        crop_used TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (equipment_id) REFERENCES equipment(id) ON DELETE CASCADE
+    );
+    """)
 
     # Enquiries table
     cursor.execute("""
@@ -348,6 +434,13 @@ def init_db():
 
     cursor.execute("PRAGMA table_info(equipment)")
     equipment_cols = [c["name"] for c in cursor.fetchall()]
+    for column, definition in (
+        ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+        ("is_deleted", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if column not in equipment_cols:
+            cursor.execute(f"ALTER TABLE equipment ADD COLUMN {column} {definition}")
+    equipment_cols = {c["name"] for c in cursor.execute("PRAGMA table_info(equipment)").fetchall()}
     if "distance_from_bellary" not in equipment_cols:
         if "distance_from_bellari" in equipment_cols:
             cursor.execute("ALTER TABLE equipment RENAME COLUMN distance_from_bellari TO distance_from_bellary")
@@ -358,7 +451,7 @@ def init_db():
 
     # Seed demo users if empty
     cursor.execute("SELECT COUNT(*) as count FROM users")
-    if cursor.fetchone()["count"] == 0:
+    if cursor.fetchone()["count"] == 0 and _demo_mode_enabled():
         demo_users = [
             (
                 "Basavaraj Patil",
@@ -386,15 +479,6 @@ def init_db():
                 "frontdesk",
                 "Bellary City Hub",
                 "+91 83922 45000"
-            ),
-            (
-                "SmartEquip Administrator",
-                "ಸ್ಮಾರ್ಟ್ ಇಕ್ವಿಪ್ ನಿರ್ವಾಹಕ",
-                "admin@smartequip.in",
-                "admin123",
-                "admin",
-                "Bellary Central",
-                "+91 83922 45001"
             )
         ]
         hashed_demo_users = [
@@ -415,6 +499,28 @@ def init_db():
             ))
     conn.commit()
 
+    legacy_demo_admin = cursor.execute(
+        "SELECT id, password FROM users WHERE LOWER(email) = ? AND role = 'admin'",
+        ("admin@smartequip.in",),
+    ).fetchone()
+    if legacy_demo_admin and _verify_password("admin123", legacy_demo_admin["password"]):
+        cursor.execute("UPDATE users SET is_active = 0 WHERE id = ?", (legacy_demo_admin["id"],))
+        conn.commit()
+    if not _demo_mode_enabled():
+        legacy_demo_users = (
+            ("renter@smartequip.in", "renter123"),
+            ("lender@smartequip.in", "lender123"),
+            ("frontdesk@smartequip.in", "admin123"),
+        )
+        for email, password in legacy_demo_users:
+            user = cursor.execute(
+                "SELECT id, password FROM users WHERE LOWER(email) = ?",
+                (email,),
+            ).fetchone()
+            if user and _verify_password(password, user["password"]):
+                cursor.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user["id"],))
+        conn.commit()
+
     cursor.executemany("""
     UPDATE equipment
     SET image_url = ?
@@ -422,13 +528,13 @@ def init_db():
     """, [(image_url, name) for name, image_url in DEMO_EQUIPMENT_IMAGE_FIXES])
     conn.commit()
 
-    # Normalize the seed inventory so repeated app startups do not keep adding equipment rows.
+    # Seed demo listings only for an empty database; never replace owner-created inventory.
     cursor.execute("SELECT COUNT(*) as count FROM equipment")
     equipment_count = cursor.fetchone()["count"]
-    if equipment_count != 8:
-        cursor.execute("DELETE FROM equipment")
-        cursor.execute("DELETE FROM sqlite_sequence WHERE name='equipment'")
-
+    if equipment_count == 0:
+        if not _demo_mode_enabled():
+            conn.close()
+            return
         demo_equipment = [
             (
                 "John Deere 5050D 50HP 4WD Heavy Plowing Tractor",
@@ -1336,6 +1442,64 @@ class UserRegister(BaseModel):
 class UploadPayload(BaseModel):
     image_base64: Optional[str] = None
     filename: Optional[str] = None
+    mime_type: Optional[str] = None
+
+
+class OwnerVerificationSubmission(BaseModel):
+    document_type: Literal["aadhaar", "pan", "farm_registration"]
+    filename: str = Field(..., min_length=1, max_length=255)
+    mime_type: str
+    file_base64: str
+
+
+class OwnerVerificationReview(BaseModel):
+    status: Literal["approved", "rejected"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class OwnerMediaUpload(BaseModel):
+    kind: Literal["photo", "inspection"]
+    filename: str = Field(..., min_length=1, max_length=255)
+    mime_type: str
+    file_base64: str
+
+
+class EquipmentUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=3)
+    category: Optional[str] = None
+    equipment_subtype: Optional[str] = None
+    description: Optional[str] = Field(default=None, min_length=10)
+    village: Optional[str] = None
+    rental_price_per_day: Optional[float] = Field(default=None, gt=0)
+    purchase_price: Optional[float] = Field(default=None, gt=0)
+    units_available: Optional[int] = Field(default=None, ge=1)
+    suitable_crops: Optional[str] = None
+    specifications: Optional[Dict[str, Any]] = None
+    image_url: Optional[str] = None
+
+
+class EquipmentActiveUpdate(BaseModel):
+    is_active: bool
+
+
+class SeasonalRateCreate(BaseModel):
+    start_date: str
+    end_date: str
+    daily_price: float = Field(..., gt=0)
+
+
+class MaintenanceCreate(BaseModel):
+    service_date: str
+    details: str = Field(..., min_length=3, max_length=1000)
+    cost: float = Field(default=0, ge=0)
+    next_due_date: Optional[str] = None
+
+
+class OwnerPaymentCreate(BaseModel):
+    enquiry_id: int
+    amount: float = Field(..., gt=0)
+    paid_at: str
+    note: Optional[str] = Field(default=None, max_length=500)
 
 
 class DemoLogin(BaseModel):
@@ -1415,6 +1579,10 @@ class EquipmentResponse(BaseModel):
     owner_phone: Optional[str] = None
     owner_id: Optional[int] = None
     created_at: Optional[str] = None
+    is_active: Optional[bool] = True
+    is_deleted: Optional[bool] = False
+    photos: List[str] = Field(default_factory=list)
+    owner_verification_status: Literal["not_submitted", "pending", "approved", "rejected"] = "not_submitted"
 
 
 class EnquiryCreate(BaseModel):
@@ -1532,10 +1700,14 @@ class CopilotResponse(BaseModel):
     tips: List[str] = []
 
 
-def row_to_equipment_dict(row: sqlite3.Row) -> dict:
+def row_to_equipment_dict(row: sqlite3.Row, include_photos: bool = False) -> dict:
     data = dict(row)
     data["is_available_for_rent"] = bool(data["is_available_for_rent"])
     data["is_available_for_purchase"] = bool(data["is_available_for_purchase"])
+    if "is_active" in data:
+        data["is_active"] = bool(data["is_active"])
+    if "is_deleted" in data:
+        data["is_deleted"] = bool(data["is_deleted"])
     if data.get("specifications"):
         try:
             data["specifications"] = json.loads(data["specifications"])
@@ -1543,7 +1715,124 @@ def row_to_equipment_dict(row: sqlite3.Row) -> dict:
             data["specifications"] = {}
     else:
         data["specifications"] = {}
+    data["owner_verification_status"] = "not_submitted"
+    if data.get("owner_id") is not None:
+        conn = get_db_connection()
+        verification = conn.execute(
+            "SELECT status FROM owner_verifications WHERE owner_id = ?",
+            (data["owner_id"],),
+        ).fetchone()
+        conn.close()
+        if verification:
+            data["owner_verification_status"] = verification["status"]
+    if include_photos:
+        conn = get_db_connection()
+        photo_rows = conn.execute(
+            "SELECT stored_file FROM equipment_media WHERE equipment_id = ? AND kind = 'photo' ORDER BY id",
+            (data["id"],),
+        ).fetchall()
+        conn.close()
+        data["photos"] = [
+            f"http://127.0.0.1:8000/uploads/{photo['stored_file']}"
+            for photo in photo_rows
+        ]
     return data
+
+
+def _decode_owner_upload(file_base64: str, mime_type: str, kind: str) -> tuple[bytes, str, str]:
+    if "," in file_base64 and file_base64.startswith("data:"):
+        header, file_base64 = file_base64.split(",", 1)
+        declared_type = header[5:].split(";", 1)[0].lower()
+        if mime_type.lower() != declared_type:
+            raise HTTPException(status_code=400, detail="Uploaded file type does not match its data.")
+
+    allowed_extensions = {
+        "application/pdf": ".pdf",
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+    }
+    allowed_types = (
+        {"image/jpeg", "image/png", "image/webp"}
+        if kind == "photo"
+        else {"application/pdf", "image/jpeg", "image/png"}
+    )
+    normalized_type = mime_type.lower().strip()
+    if normalized_type not in allowed_types:
+        raise HTTPException(status_code=415, detail="Unsupported file type.")
+    try:
+        raw = base64.b64decode(file_base64, validate=True)
+    except (ValueError, base64.binascii.Error):
+        raise HTTPException(status_code=400, detail="Uploaded file is not valid base64 data.")
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw) > MAX_OWNER_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files must be 10 MB or smaller.")
+
+    valid_signature = (
+        normalized_type == "application/pdf" and raw.startswith(b"%PDF-")
+        or normalized_type == "image/jpeg" and raw.startswith(b"\xff\xd8\xff")
+        or normalized_type == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n")
+        or normalized_type == "image/webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"
+    )
+    if not valid_signature:
+        raise HTTPException(status_code=400, detail="File contents do not match the selected type.")
+    return raw, normalized_type, allowed_extensions[normalized_type]
+
+
+def _save_owner_upload(raw: bytes, extension: str, is_private: bool) -> str:
+    directory = PRIVATE_UPLOAD_DIR if is_private else UPLOAD_DIR
+    os.makedirs(directory, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}{extension}"
+    with open(os.path.join(directory, stored_name), "xb") as uploaded_file:
+        uploaded_file.write(raw)
+    return stored_name
+
+
+def _remove_owner_upload(stored_name: str, is_private: bool) -> None:
+    directory = PRIVATE_UPLOAD_DIR if is_private else UPLOAD_DIR
+    path = os.path.join(directory, os.path.basename(stored_name))
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def _get_owned_equipment(cursor: sqlite3.Cursor, equipment_id: int, owner_id: int) -> sqlite3.Row:
+    row = cursor.execute(
+        "SELECT * FROM equipment WHERE id = ? AND owner_id = ? AND is_deleted = 0",
+        (equipment_id, owner_id),
+    ).fetchone()
+    if not row:
+        cursor.connection.close()
+        raise HTTPException(status_code=404, detail="Equipment listing not found.")
+    return row
+
+
+def _estimate_rental_amount(
+    cursor: sqlite3.Cursor,
+    equipment_id: int,
+    start_date: date,
+    rental_days: int,
+    base_daily_price: float,
+) -> float:
+    rates = cursor.execute(
+        "SELECT start_date, end_date, daily_price FROM seasonal_rates WHERE equipment_id = ?",
+        (equipment_id,),
+    ).fetchall()
+    total = 0.0
+    for offset in range(rental_days):
+        rental_date = start_date + timedelta(days=offset)
+        daily_price = next(
+            (
+                float(rate["daily_price"])
+                for rate in rates
+                if rate["start_date"] <= rental_date.isoformat() <= rate["end_date"]
+            ),
+            base_daily_price,
+        )
+        total += daily_price
+    return float(total)
 
 
 # -------------------------------------------------------------
@@ -1580,7 +1869,7 @@ def get_all_subtypes():
     """Returns mapping of all equipment categories to their distinct subtypes."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT category, equipment_subtype FROM equipment WHERE equipment_subtype IS NOT NULL ORDER BY category, equipment_subtype")
+    cursor.execute("SELECT DISTINCT category, equipment_subtype FROM equipment WHERE equipment_subtype IS NOT NULL AND is_active = 1 AND is_deleted = 0 ORDER BY category, equipment_subtype")
     rows = cursor.fetchall()
     conn.close()
 
@@ -1599,7 +1888,7 @@ def get_all_subtypes():
 def get_villages():
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT village FROM equipment ORDER BY village ASC")
+    cursor.execute("SELECT DISTINCT village FROM equipment WHERE is_active = 1 AND is_deleted = 0 ORDER BY village ASC")
     rows = cursor.fetchall()
     conn.close()
     return [row["village"] for row in rows]
@@ -1609,7 +1898,7 @@ def get_villages():
 def get_categories():
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT category FROM equipment ORDER BY category ASC")
+    cursor.execute("SELECT DISTINCT category FROM equipment WHERE is_active = 1 AND is_deleted = 0 ORDER BY category ASC")
     rows = cursor.fetchall()
     conn.close()
     return [row["category"] for row in rows]
@@ -1638,7 +1927,7 @@ def get_equipment(
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    query = "SELECT * FROM equipment WHERE 1=1"
+    query = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
     params = []
 
     if category and category.strip() and category.lower() != "all":
@@ -1677,21 +1966,42 @@ def get_equipment(
     rows = cursor.fetchall()
     conn.close()
 
-    return [row_to_equipment_dict(row) for row in rows]
+    return [row_to_equipment_dict(row, include_photos=True) for row in rows]
 
 
 @app.get("/api/equipment/{equipment_id}", response_model=EquipmentResponse)
 def get_equipment_detail(equipment_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM equipment WHERE id = ?", (equipment_id,))
+    cursor.execute(
+        "SELECT * FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0",
+        (equipment_id,),
+    )
     row = cursor.fetchone()
     conn.close()
 
     if not row:
         raise HTTPException(status_code=404, detail="Equipment not found.")
 
-    return row_to_equipment_dict(row)
+    return row_to_equipment_dict(row, include_photos=True)
+
+
+@app.get("/api/equipment/{equipment_id}/seasonal-rates")
+def get_public_seasonal_rates(equipment_id: int):
+    conn = get_db_connection()
+    listing = conn.execute(
+        "SELECT id FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0",
+        (equipment_id,),
+    ).fetchone()
+    if not listing:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Equipment not found.")
+    rows = conn.execute(
+        "SELECT start_date, end_date, daily_price FROM seasonal_rates WHERE equipment_id = ? ORDER BY start_date",
+        (equipment_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
 
 
 def _parse_availability_date(value: str) -> date:
@@ -2111,22 +2421,591 @@ def get_similar_equipment(equipment_id: int):
 
     category = item["category"]
     cursor.execute(
-        "SELECT * FROM equipment WHERE category = ? AND id != ? ORDER BY units_available DESC LIMIT 6",
+        "SELECT * FROM equipment WHERE category = ? AND id != ? AND is_active = 1 AND is_deleted = 0 ORDER BY units_available DESC LIMIT 6",
         (category, equipment_id)
     )
     rows = cursor.fetchall()
     conn.close()
 
+    return [row_to_equipment_dict(row, include_photos=True) for row in rows]
+
+
+def _private_file_response(stored_name: str, mime_type: str) -> FileResponse:
+    safe_name = os.path.basename(stored_name)
+    path = os.path.join(PRIVATE_UPLOAD_DIR, safe_name)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Private document is unavailable.")
+    extension = os.path.splitext(safe_name)[1]
+    return FileResponse(
+        path,
+        media_type=mime_type,
+        filename=f"owner-document{extension}",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/owner/verification")
+def get_owner_verification(actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    row = conn.execute(
+        """SELECT document_type, status, submitted_at, reviewed_at, review_note
+        FROM owner_verifications WHERE owner_id = ?""",
+        (actor["id"],),
+    ).fetchone()
+    conn.close()
+    if not row:
+        return {"status": "not_submitted"}
+    return dict(row)
+
+
+@app.post("/api/owner/verification")
+def submit_owner_verification(
+    payload: OwnerVerificationSubmission,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    raw, mime_type, extension = _decode_owner_upload(
+        payload.file_base64, payload.mime_type, "document"
+    )
+    stored_file = _save_owner_upload(raw, extension, is_private=True)
+    conn = get_db_connection()
+    previous = conn.execute(
+        "SELECT id, stored_file FROM owner_verifications WHERE owner_id = ?",
+        (actor["id"],),
+    ).fetchone()
+    if previous:
+        conn.execute(
+            """UPDATE owner_verifications
+            SET document_type = ?, status = 'pending', stored_file = ?, mime_type = ?,
+                submitted_at = CURRENT_TIMESTAMP, reviewed_at = NULL, reviewed_by = NULL,
+                review_note = NULL
+            WHERE owner_id = ?""",
+            (payload.document_type, stored_file, mime_type, actor["id"]),
+        )
+    else:
+        conn.execute(
+            """INSERT INTO owner_verifications (owner_id, document_type, stored_file, mime_type)
+            VALUES (?, ?, ?, ?)""",
+            (actor["id"], payload.document_type, stored_file, mime_type),
+        )
+    conn.commit()
+    conn.close()
+    if previous:
+        _remove_owner_upload(previous["stored_file"], is_private=True)
+    return {"status": "pending", "document_type": payload.document_type}
+
+
+@app.get("/api/admin/owner-verifications")
+def get_pending_owner_verifications(actor: dict = Depends(get_current_user)):
+    if actor["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+    conn = get_db_connection()
+    rows = conn.execute(
+        """SELECT v.id, v.owner_id, v.document_type, v.status, v.submitted_at,
+                  u.name AS owner_name, u.email AS owner_email, u.village AS owner_village
+        FROM owner_verifications v
+        JOIN users u ON u.id = v.owner_id
+        WHERE v.status = 'pending'
+        ORDER BY v.submitted_at ASC"""
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/admin/owner-verifications/{verification_id}/review")
+def review_owner_verification(
+    verification_id: int,
+    payload: OwnerVerificationReview,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+    conn = get_db_connection()
+    verification = conn.execute(
+        "SELECT id FROM owner_verifications WHERE id = ?",
+        (verification_id,),
+    ).fetchone()
+    if not verification:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Verification submission not found.")
+    conn.execute(
+        """UPDATE owner_verifications
+        SET status = ?, reviewed_at = CURRENT_TIMESTAMP, reviewed_by = ?, review_note = ?
+        WHERE id = ?""",
+        (payload.status, actor["id"], payload.note.strip() if payload.note else None, verification_id),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": verification_id, "status": payload.status}
+
+
+@app.get("/api/owner-verifications/{verification_id}/document")
+def get_owner_verification_document(
+    verification_id: int,
+    actor: dict = Depends(get_current_user),
+):
+    conn = get_db_connection()
+    row = conn.execute(
+        "SELECT owner_id, stored_file, mime_type FROM owner_verifications WHERE id = ?",
+        (verification_id,),
+    ).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Verification submission not found.")
+    if actor["role"] != "admin" and (
+        actor["role"] != "lender" or actor["id"] != row["owner_id"]
+    ):
+        raise HTTPException(status_code=403, detail="You cannot access this verification document.")
+    return _private_file_response(row["stored_file"], row["mime_type"])
+
+
+@app.get("/api/owner/equipment", response_model=List[EquipmentResponse])
+def get_owner_equipment(actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    rows = conn.execute(
+        "SELECT * FROM equipment WHERE owner_id = ? AND is_deleted = 0 ORDER BY created_at DESC, id DESC",
+        (actor["id"],),
+    ).fetchall()
+    conn.close()
     return [row_to_equipment_dict(row) for row in rows]
 
 
+@app.put("/api/owner/equipment/{equipment_id}", response_model=EquipmentResponse)
+def update_owner_equipment(
+    equipment_id: int,
+    payload: EquipmentUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    updates = payload.model_dump(exclude_unset=True, exclude_none=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="Provide at least one listing field to update.")
+    if "specifications" in updates:
+        updates["specifications"] = json.dumps(updates["specifications"])
+    if "village" in updates:
+        updates["location"] = f"{updates['village']}, Bellary District"
+        updates["distance_from_bellary"] = "Bellary Region"
+    updates["owner_name"] = actor["name"]
+    updates["owner_phone"] = actor["phone"]
+    allowed_columns = {
+        "name", "category", "equipment_subtype", "description", "village",
+        "rental_price_per_day", "purchase_price", "units_available",
+        "suitable_crops", "specifications", "image_url", "location",
+        "distance_from_bellary", "owner_name", "owner_phone",
+    }
+    if not set(updates).issubset(allowed_columns):
+        raise HTTPException(status_code=400, detail="Unsupported listing fields.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    conn.execute(
+        f"UPDATE equipment SET {assignments} WHERE id = ? AND owner_id = ?",
+        (*updates.values(), equipment_id, actor["id"]),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM equipment WHERE id = ?", (equipment_id,)).fetchone()
+    conn.close()
+    return row_to_equipment_dict(row)
+
+
+@app.patch("/api/owner/equipment/{equipment_id}/status", response_model=EquipmentResponse)
+def set_owner_equipment_status(
+    equipment_id: int,
+    payload: EquipmentActiveUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    conn.execute(
+        "UPDATE equipment SET is_active = ? WHERE id = ? AND owner_id = ?",
+        (int(payload.is_active), equipment_id, actor["id"]),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM equipment WHERE id = ?", (equipment_id,)).fetchone()
+    conn.close()
+    return row_to_equipment_dict(row)
+
+
+@app.delete("/api/owner/equipment/{equipment_id}")
+def delete_owner_equipment(equipment_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    conn.execute(
+        "UPDATE equipment SET is_active = 0, is_deleted = 1 WHERE id = ? AND owner_id = ?",
+        (equipment_id, actor["id"]),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": equipment_id, "deleted": True}
+
+
+@app.get("/api/owner/equipment/{equipment_id}/media")
+def get_owner_equipment_media(equipment_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    rows = conn.execute(
+        "SELECT id, kind, stored_file, mime_type, created_at FROM equipment_media WHERE equipment_id = ? ORDER BY id",
+        (equipment_id,),
+    ).fetchall()
+    conn.close()
+    return [
+        {
+            "id": row["id"],
+            "kind": row["kind"],
+            "mime_type": row["mime_type"],
+            "created_at": row["created_at"],
+            "url": f"http://127.0.0.1:8000/uploads/{row['stored_file']}" if row["kind"] == "photo" else None,
+            "document_url": f"/api/owner/equipment/media/{row['id']}/document" if row["kind"] == "inspection" else None,
+        }
+        for row in rows
+    ]
+
+
+@app.post("/api/owner/equipment/{equipment_id}/media", status_code=status.HTTP_201_CREATED)
+def add_owner_equipment_media(
+    equipment_id: int,
+    payload: OwnerMediaUpload,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    raw, mime_type, extension = _decode_owner_upload(
+        payload.file_base64, payload.mime_type, payload.kind
+    )
+    stored_file = _save_owner_upload(
+        raw, extension, is_private=payload.kind == "inspection"
+    )
+    conn.execute(
+        "INSERT INTO equipment_media (equipment_id, kind, stored_file, mime_type) VALUES (?, ?, ?, ?)",
+        (equipment_id, payload.kind, stored_file, mime_type),
+    )
+    media_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    conn.close()
+    return {"id": media_id, "kind": payload.kind}
+
+
+@app.get("/api/owner/equipment/media/{media_id}/document")
+def get_owner_equipment_document(media_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    row = conn.execute(
+        """SELECT m.stored_file, m.mime_type FROM equipment_media m
+        JOIN equipment e ON e.id = m.equipment_id
+        WHERE m.id = ? AND m.kind = 'inspection' AND e.owner_id = ?""",
+        (media_id, actor["id"]),
+    ).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Inspection document not found.")
+    return _private_file_response(row["stored_file"], row["mime_type"])
+
+
+@app.delete("/api/owner/equipment/media/{media_id}")
+def delete_owner_equipment_media(media_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    row = conn.execute(
+        """SELECT m.stored_file, m.kind FROM equipment_media m
+        JOIN equipment e ON e.id = m.equipment_id
+        WHERE m.id = ? AND e.owner_id = ?""",
+        (media_id, actor["id"]),
+    ).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Equipment media not found.")
+    conn.execute("DELETE FROM equipment_media WHERE id = ?", (media_id,))
+    conn.commit()
+    conn.close()
+    _remove_owner_upload(row["stored_file"], is_private=row["kind"] == "inspection")
+    return {"id": media_id, "deleted": True}
+
+
+@app.get("/api/owner/equipment/{equipment_id}/seasonal-rates")
+def get_owner_seasonal_rates(equipment_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    rows = conn.execute(
+        "SELECT id, start_date, end_date, daily_price FROM seasonal_rates WHERE equipment_id = ? ORDER BY start_date",
+        (equipment_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/owner/equipment/{equipment_id}/seasonal-rates", status_code=status.HTTP_201_CREATED)
+def add_owner_seasonal_rate(
+    equipment_id: int,
+    payload: SeasonalRateCreate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    start_date = _parse_availability_date(payload.start_date)
+    end_date = _parse_availability_date(payload.end_date)
+    if end_date < start_date:
+        raise HTTPException(status_code=400, detail="Season end date must be on or after the start date.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    overlap = conn.execute(
+        """SELECT 1 FROM seasonal_rates WHERE equipment_id = ?
+        AND start_date <= ? AND end_date >= ? LIMIT 1""",
+        (equipment_id, end_date.isoformat(), start_date.isoformat()),
+    ).fetchone()
+    if overlap:
+        conn.close()
+        raise HTTPException(status_code=409, detail="Seasonal rates cannot overlap for the same equipment.")
+    cursor = conn.execute(
+        "INSERT INTO seasonal_rates (equipment_id, start_date, end_date, daily_price) VALUES (?, ?, ?, ?)",
+        (equipment_id, start_date.isoformat(), end_date.isoformat(), payload.daily_price),
+    )
+    rate_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return {"id": rate_id, "start_date": start_date, "end_date": end_date, "daily_price": payload.daily_price}
+
+
+@app.delete("/api/owner/seasonal-rates/{rate_id}")
+def delete_owner_seasonal_rate(rate_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """DELETE FROM seasonal_rates WHERE id = ? AND equipment_id IN
+        (SELECT id FROM equipment WHERE owner_id = ?)""",
+        (rate_id, actor["id"]),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Seasonal rate not found.")
+    conn.commit()
+    conn.close()
+    return {"id": rate_id, "deleted": True}
+
+
+@app.get("/api/owner/equipment/{equipment_id}/maintenance")
+def get_owner_maintenance(equipment_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    rows = conn.execute(
+        """SELECT id, service_date, details, cost, next_due_date
+        FROM maintenance_records WHERE equipment_id = ? ORDER BY service_date DESC, id DESC""",
+        (equipment_id,),
+    ).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/owner/equipment/{equipment_id}/maintenance", status_code=status.HTTP_201_CREATED)
+def add_owner_maintenance(
+    equipment_id: int,
+    payload: MaintenanceCreate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    service_date = _parse_availability_date(payload.service_date)
+    next_due_date = (
+        _parse_availability_date(payload.next_due_date).isoformat()
+        if payload.next_due_date else None
+    )
+    conn = get_db_connection()
+    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    cursor = conn.execute(
+        """INSERT INTO maintenance_records
+        (equipment_id, service_date, details, cost, next_due_date)
+        VALUES (?, ?, ?, ?, ?)""",
+        (equipment_id, service_date.isoformat(), payload.details.strip(), payload.cost, next_due_date),
+    )
+    record_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return {"id": record_id}
+
+
+@app.delete("/api/owner/maintenance/{record_id}")
+def delete_owner_maintenance(record_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """DELETE FROM maintenance_records WHERE id = ? AND equipment_id IN
+        (SELECT id FROM equipment WHERE owner_id = ?)""",
+        (record_id, actor["id"]),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Maintenance record not found.")
+    conn.commit()
+    conn.close()
+    return {"id": record_id, "deleted": True}
+
+
+@app.get("/api/owner/insights")
+def get_owner_insights(actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    stats = conn.execute(
+        """SELECT
+            COUNT(DISTINCT e.id) AS total_listings,
+            COUNT(DISTINCT CASE WHEN e.is_active = 1 THEN e.id END) AS active_listings,
+            COUNT(DISTINCT q.id) AS total_bookings,
+            COUNT(DISTINCT CASE WHEN q.status IN ('Pending', 'Proposed') THEN q.id END) AS pending_bookings,
+            COUNT(DISTINCT CASE WHEN q.status = 'Completed' THEN q.id END) AS completed_bookings,
+            SUM(CASE WHEN q.status = 'Completed' THEN q.estimated_amount ELSE 0 END) AS completed_booking_value,
+            COUNT(DISTINCT CASE WHEN q.status IN ('Completed', 'Declined', 'Cancelled') THEN q.id END) AS resolved_bookings
+        FROM equipment e LEFT JOIN enquiries q ON q.equipment_id = e.id
+        WHERE e.owner_id = ? AND e.is_deleted = 0""",
+        (actor["id"],),
+    ).fetchone()
+    ratings = conn.execute(
+        """SELECT AVG(r.rating) AS average_rating, COUNT(r.id) AS review_count
+        FROM reviews r JOIN equipment e ON e.id = r.equipment_id
+        WHERE e.owner_id = ? AND e.is_deleted = 0""",
+        (actor["id"],),
+    ).fetchone()
+    verification = conn.execute(
+        "SELECT status, document_type FROM owner_verifications WHERE owner_id = ?",
+        (actor["id"],),
+    ).fetchone()
+    payments = conn.execute(
+        """SELECT COALESCE(SUM(amount), 0) AS recorded_earnings, COUNT(*) AS payment_count
+        FROM owner_payments WHERE owner_id = ?""",
+        (actor["id"],),
+    ).fetchone()
+    conn.close()
+    result = dict(stats)
+    result["total_listings"] = result["total_listings"] or 0
+    result["active_listings"] = result["active_listings"] or 0
+    result["total_bookings"] = result["total_bookings"] or 0
+    result["pending_bookings"] = result["pending_bookings"] or 0
+    result["completed_bookings"] = result["completed_bookings"] or 0
+    result["completed_booking_value"] = float(result["completed_booking_value"] or 0)
+    resolved = result.pop("resolved_bookings") or 0
+    result["fulfilment_rate"] = round(result["completed_bookings"] / resolved * 100, 1) if resolved else 0
+    result["average_rating"] = round(float(ratings["average_rating"] or 0), 1)
+    result["review_count"] = ratings["review_count"] or 0
+    result["verification_status"] = verification["status"] if verification else "not_submitted"
+    result["recorded_earnings"] = float(payments["recorded_earnings"] or 0)
+    result["payment_count"] = payments["payment_count"] or 0
+    return result
+
+
+@app.get("/api/owner/payments")
+def get_owner_payments(actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    payments = conn.execute(
+        """SELECT p.id, p.enquiry_id, p.amount, p.paid_at, p.note, p.created_at,
+                  eq.name AS equipment_name
+        FROM owner_payments p
+        JOIN enquiries q ON q.id = p.enquiry_id
+        JOIN equipment eq ON eq.id = q.equipment_id
+        WHERE p.owner_id = ? AND COALESCE(q.owner_id, eq.owner_id) = ?
+        ORDER BY p.paid_at DESC, p.id DESC""",
+        (actor["id"], actor["id"]),
+    ).fetchall()
+    eligible_bookings = conn.execute(
+        """SELECT q.id AS enquiry_id, eq.name AS equipment_name, q.estimated_amount
+        FROM enquiries q
+        JOIN equipment eq ON eq.id = q.equipment_id
+        WHERE q.status = 'Completed' AND COALESCE(q.owner_id, eq.owner_id) = ?
+        ORDER BY q.status_updated_at DESC, q.id DESC""",
+        (actor["id"],),
+    ).fetchall()
+    conn.close()
+    return {
+        "payments": [dict(row) for row in payments],
+        "eligible_bookings": [dict(row) for row in eligible_bookings],
+    }
+
+
+@app.post("/api/owner/payments", status_code=status.HTTP_201_CREATED)
+def add_owner_payment(
+    payload: OwnerPaymentCreate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    paid_at = _parse_availability_date(payload.paid_at).isoformat()
+    if paid_at > date.today().isoformat():
+        raise HTTPException(status_code=400, detail="Payment date cannot be in the future.")
+    conn = get_db_connection()
+    booking = conn.execute(
+        """SELECT q.status FROM enquiries q
+        JOIN equipment eq ON eq.id = q.equipment_id
+        WHERE q.id = ? AND COALESCE(q.owner_id, eq.owner_id) = ?""",
+        (payload.enquiry_id, actor["id"]),
+    ).fetchone()
+    if not booking:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Completed booking not found for this owner.")
+    if booking["status"] != "Completed":
+        conn.close()
+        raise HTTPException(status_code=409, detail="Payments can only be recorded for completed bookings.")
+    cursor = conn.execute(
+        """INSERT INTO owner_payments (enquiry_id, owner_id, amount, paid_at, note)
+        VALUES (?, ?, ?, ?, ?)""",
+        (
+            payload.enquiry_id,
+            actor["id"],
+            payload.amount,
+            paid_at,
+            payload.note.strip() if payload.note else None,
+        ),
+    )
+    payment_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return {"id": payment_id}
+
+
+@app.delete("/api/owner/payments/{payment_id}")
+def delete_owner_payment(payment_id: int, actor: dict = Depends(get_current_user)):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Equipment owner access required.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        "DELETE FROM owner_payments WHERE id = ? AND owner_id = ?",
+        (payment_id, actor["id"]),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Payment record not found.")
+    conn.commit()
+    conn.close()
+    return {"id": payment_id, "deleted": True}
+
+
 @app.post("/api/equipment", response_model=EquipmentResponse, status_code=status.HTTP_201_CREATED)
-def create_equipment(data: EquipmentCreate, owner_id: Optional[int] = None, authorization: Optional[str] = Header(default=None)):
-    if authorization:
-        actor = get_current_user(authorization)
-        if actor["role"] not in {"lender", "admin"}:
-            raise HTTPException(status_code=403, detail="Only equipment owners or administrators can create listings.")
-        owner_id = actor["id"] if actor["role"] == "lender" else owner_id
+def create_equipment(
+    data: EquipmentCreate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Only authenticated equipment owners can create listings.")
     conn = get_db_connection()
     cursor = conn.cursor()
 
@@ -2156,9 +3035,9 @@ def create_equipment(data: EquipmentCreate, owner_id: Optional[int] = None, auth
         data.purchase_price,
         final_img,
         data.svg_theme or data.category.lower(),
-        data.owner_name,
-        data.owner_phone,
-        owner_id
+        actor["name"],
+        actor["phone"],
+        actor["id"]
     ))
 
     new_id = cursor.lastrowid
@@ -2172,26 +3051,30 @@ def create_equipment(data: EquipmentCreate, owner_id: Optional[int] = None, auth
 
 
 @app.post("/api/upload")
-async def upload_image(payload: UploadPayload):
+async def upload_image(payload: UploadPayload, actor: dict = Depends(get_current_user)):
     """Uploads equipment photograph from device or live camera."""
+    if actor["role"] != "lender":
+        raise HTTPException(status_code=403, detail="Only equipment owners can upload listing photos.")
     if not payload.image_base64:
         raise HTTPException(status_code=400, detail="No image_base64 payload received")
-
-    unique_name = f"equip_{uuid.uuid4().hex[:8]}.jpg"
-    dest_path = os.path.join(UPLOAD_DIR, unique_name)
-
-    b64 = payload.image_base64
-    if "," in b64:
-        b64 = b64.split(",", 1)[1]
-    raw = base64.b64decode(b64)
-    with open(dest_path, "wb") as f:
-        f.write(raw)
-    return {"url": f"http://127.0.0.1:8000/uploads/{unique_name}", "filename": unique_name}
+    encoded = payload.image_base64
+    mime_type = payload.mime_type or "image/jpeg"
+    if encoded.startswith("data:"):
+        mime_type = encoded[5:].split(";", 1)[0].lower()
+    raw, normalized_type, extension = _decode_owner_upload(encoded, mime_type, "photo")
+    unique_name = _save_owner_upload(raw, extension, is_private=False)
+    return {
+        "url": f"http://127.0.0.1:8000/uploads/{unique_name}",
+        "filename": unique_name,
+        "mime_type": normalized_type,
+    }
 
 
 @app.post("/api/enquiries", response_model=EnquiryResponse, status_code=status.HTTP_201_CREATED)
 def submit_enquiry(enquiry: EnquiryCreate):
     rental_start = None
+    if enquiry.request_type not in {"Rental", "Purchase"}:
+        raise HTTPException(status_code=400, detail="Request type must be Rental or Purchase.")
     if enquiry.request_type == "Rental":
         if not enquiry.start_date or enquiry.rental_days is None:
             raise HTTPException(status_code=400, detail="Rental requests require a start date and duration.")
@@ -2210,6 +3093,15 @@ def submit_enquiry(enquiry: EnquiryCreate):
     if not equip:
         conn.close()
         raise HTTPException(status_code=404, detail="Equipment not found.")
+    if not equip["is_active"] or equip["is_deleted"]:
+        conn.close()
+        raise HTTPException(status_code=404, detail="This equipment listing is not currently available.")
+    if enquiry.request_type == "Rental" and not equip["is_available_for_rent"]:
+        conn.close()
+        raise HTTPException(status_code=409, detail="This equipment is not available for rent.")
+    if enquiry.request_type == "Purchase" and not equip["is_available_for_purchase"]:
+        conn.close()
+        raise HTTPException(status_code=409, detail="This equipment is not available for purchase.")
 
     estimated_amount = 0.0
     if enquiry.request_type == "Rental":
@@ -2231,7 +3123,9 @@ def submit_enquiry(enquiry: EnquiryCreate):
             conn.close()
             raise HTTPException(status_code=409, detail=f"{conflict} is unavailable for rental.")
         days = enquiry.rental_days
-        estimated_amount = float(equip["rental_price_per_day"] * days)
+        estimated_amount = _estimate_rental_amount(
+            cursor, enquiry.equipment_id, rental_start, days, float(equip["rental_price_per_day"])
+        )
     else:
         estimated_amount = float(equip["purchase_price"])
 
@@ -2473,7 +3367,10 @@ def update_booking_workflow(enquiry_id: int, payload: EnquiryWorkflow, authoriza
         WHERE id = ?
         """, (
             new_status, proposed_start.isoformat(), proposed_days,
-            enquiry["rental_price_per_day"] * proposed_days, note,
+            _estimate_rental_amount(
+                cursor, enquiry["equipment_id"], proposed_start, proposed_days,
+                float(enquiry["rental_price_per_day"])
+            ), note,
             payload.note.strip() if payload.note and payload.note.strip() else None,
             enquiry_id
         ))
@@ -2482,11 +3379,14 @@ def update_booking_workflow(enquiry_id: int, payload: EnquiryWorkflow, authoriza
         UPDATE enquiries
         SET status = ?, start_date = ?, rental_days = ?, proposed_start_date = NULL,
             proposed_rental_days = NULL, proposed_estimated_amount = NULL,
-            estimated_amount = ? * ?, status_note = ?, status_updated_at = CURRENT_TIMESTAMP
+            estimated_amount = ?, status_note = ?, status_updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
         """, (
             new_status, proposed_start.isoformat(), proposed_days,
-            enquiry["rental_price_per_day"], proposed_days, note, enquiry_id
+            _estimate_rental_amount(
+                cursor, enquiry["equipment_id"], proposed_start, proposed_days,
+                float(enquiry["rental_price_per_day"])
+            ), note, enquiry_id
         ))
     elif action == "decline_proposal":
         cursor.execute("""
@@ -2988,7 +3888,7 @@ def copilot_chat(req: CopilotRequest):
     asks_rental = any(word in msg_lower for word in ("rent", "rental", "hire", "ಬಾಡಿಗೆ"))
     offline_reply = _offline_copilot_reply(user_text, detected_crop, is_kannada_input)
 
-    sql = "SELECT * FROM equipment WHERE 1=1"
+    sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
     params = []
     if detected_village:
         sql += " AND LOWER(village) = LOWER(?)"
@@ -3009,7 +3909,7 @@ def copilot_chat(req: CopilotRequest):
 
     if not recs and (detected_category or detected_crop):
         # Relax the village filter first, retaining any category/crop the farmer specified.
-        fallback_sql = "SELECT * FROM equipment WHERE 1=1"
+        fallback_sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
         fallback_params = []
         if detected_village:
             fallback_sql += " AND LOWER(village) = LOWER(?)"
@@ -3205,8 +4105,15 @@ def register_user(payload: UserRegister):
 
 @app.post("/api/auth/demo-login", response_model=UserResponse)
 def demo_login(payload: DemoLogin):
+    if not _demo_mode_enabled():
+        raise HTTPException(status_code=403, detail="Demo login is available only in development.")
     normalized_role = _role_alias(payload.role)
-    if normalized_role not in {"renter", "lender", "frontdesk", "admin"}:
+    if normalized_role == "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator accounts must sign in with provisioned credentials.",
+        )
+    if normalized_role not in {"renter", "lender", "frontdesk"}:
         raise HTTPException(status_code=400, detail="Unknown role.")
     conn = get_db_connection()
     cursor = conn.cursor()

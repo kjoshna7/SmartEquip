@@ -19,7 +19,7 @@ export const Footer: React.FC = () => {
             <div className="footer-trust">
               <div className="trust-badge">
                 <ShieldCheck size={16} className="text-emerald" />
-                <span>Verified Machinery</span>
+                <span>Owner verification status</span>
               </div>
               <div className="trust-badge">
                 <Clock size={16} className="text-emerald" />

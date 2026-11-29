@@ -61,9 +61,9 @@ export const EquipmentReviews: React.FC<EquipmentReviewsProps> = ({ equipmentId,
     }
   };
 
-  const avgRating = reviews.length > 0 
-    ? (reviews.reduce((acc, r) => acc + r.rating, 0) / reviews.length).toFixed(1)
-    : '4.9';
+  const avgRating = reviews.length > 0
+    ? (reviews.reduce((acc, review) => acc + review.rating, 0) / reviews.length).toFixed(1)
+    : null;
 
   return (
     <div className="equipment-reviews-section">
@@ -71,7 +71,7 @@ export const EquipmentReviews: React.FC<EquipmentReviewsProps> = ({ equipmentId,
         <div>
           <h3 className="section-subheading flex items-center gap-2">
             <MessageSquare size={20} className="text-emerald" />
-            <span>Verified Bellary Farmer Reviews & Experience</span>
+            <span>Bellary Farmer Reviews & Experience</span>
           </h3>
           <p className="text-sm text-slate-500">
             Real field performance ratings from farmers across Bellary district villages.
@@ -80,10 +80,10 @@ export const EquipmentReviews: React.FC<EquipmentReviewsProps> = ({ equipmentId,
 
         <div className="reviews-summary-badge">
           <div className="rating-score-large">
-            <Star size={24} className="fill-amber-400 text-amber-400" />
-            <span>{avgRating}</span>
+            {avgRating && <Star size={24} className="fill-amber-400 text-amber-400" />}
+            <span>{avgRating ?? '—'}</span>
           </div>
-          <span className="rating-count">({reviews.length} Verified Reviews)</span>
+          <span className="rating-count">({reviews.length} Reviews)</span>
           <button
             type="button"
             className="btn btn-outline btn-sm mt-1"

@@ -22,18 +22,28 @@ import {
   ArrowRight,
   Info
 } from 'lucide-react';
-import { getEquipmentById, getEquipmentAvailability, getSimilarEquipment, submitEnquiry } from '../api';
-import { Equipment, EnquiryResponse } from '../types';
+import { getEquipmentById, getEquipmentAvailability, getPublicSeasonalRates, getSimilarEquipment, submitEnquiry } from '../api';
+import { Equipment, EnquiryResponse, SeasonalRate } from '../types';
 import { useAuth } from '../context/AuthContext';
 import EquipmentImage from '../components/EquipmentImage';
 import EquipmentCard from '../components/EquipmentCard';
+
+const ownerVerificationLabels = {
+  not_submitted: 'Not verified',
+  pending: 'Verification pending',
+  approved: 'Verified owner',
+  rejected: 'Verification rejected'
+} as const;
 
 export const EquipmentDetails: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
 
   const [equipment, setEquipment] = useState<Equipment | null>(null);
+  const [photoIndex, setPhotoIndex] = useState(0);
   const [similarEquipment, setSimilarEquipment] = useState<Equipment[]>([]);
+  const [seasonalRates, setSeasonalRates] = useState<Array<Omit<SeasonalRate, 'id'>>>([]);
+  const [seasonalRatesError, setSeasonalRatesError] = useState<string | null>(null);
   const [bookedDates, setBookedDates] = useState<string[]>([]);
   const [availabilityLoading, setAvailabilityLoading] = useState(true);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
@@ -87,6 +97,7 @@ export const EquipmentDetails: React.FC = () => {
     getEquipmentById(id)
       .then((data) => {
         setEquipment(data);
+        setPhotoIndex(0);
         if (!data.is_available_for_rent && data.is_available_for_purchase) {
           setRequestType('Purchase');
         } else {
@@ -114,6 +125,14 @@ export const EquipmentDetails: React.FC = () => {
       .then((availability) => setBookedDates(availability.booked_dates))
       .catch((err: Error) => setAvailabilityError(err.message))
       .finally(() => setAvailabilityLoading(false));
+  }, [equipment]);
+
+  useEffect(() => {
+    if (!equipment) return;
+    setSeasonalRatesError(null);
+    getPublicSeasonalRates(equipment.id)
+      .then(setSeasonalRates)
+      .catch((err: Error) => setSeasonalRatesError(err.message));
   }, [equipment]);
 
   const getConflictingRentalDate = () => {
@@ -146,10 +165,34 @@ export const EquipmentDetails: React.FC = () => {
       ? distanceInfo.estimated_delivery_fee
       : 0;
     if (requestType === 'Rental') {
-      return ((equipment.rental_price_per_day || 0) * (rentalDays > 0 ? rentalDays : 1)) + deliveryCharge;
+      const start = new Date(`${startDate}T00:00:00`);
+      const days = rentalDays > 0 ? rentalDays : 1;
+      const rentalCost = Number.isNaN(start.getTime())
+        ? (equipment.rental_price_per_day || 0) * days
+        : Array.from({ length: days }, (_, offset) => {
+            const rentalDate = new Date(start);
+            rentalDate.setDate(start.getDate() + offset);
+            const dateKey = [
+              rentalDate.getFullYear(),
+              String(rentalDate.getMonth() + 1).padStart(2, '0'),
+              String(rentalDate.getDate()).padStart(2, '0')
+            ].join('-');
+            const seasonalRate = seasonalRates.find(
+              (rate) => rate.start_date <= dateKey && dateKey <= rate.end_date
+            );
+            return seasonalRate?.daily_price ?? equipment.rental_price_per_day;
+          }).reduce((sum, dailyRate) => sum + dailyRate, 0);
+      return rentalCost + deliveryCharge;
     }
     return equipment.purchase_price || 0;
   };
+
+  const galleryPhotos = equipment
+    ? [equipment.image_url, ...(equipment.photos || [])].filter((photo, index, photos) =>
+        Boolean(photo) && photos.indexOf(photo) === index
+      )
+    : [];
+  const ownerVerificationStatus = equipment?.owner_verification_status || 'not_submitted';
 
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,7 +313,7 @@ export const EquipmentDetails: React.FC = () => {
             {/* Image Gallery Showcase with SVG Fallback */}
             <div className="details-image-card">
               <EquipmentImage
-                src={equipment.image_url}
+                src={galleryPhotos[photoIndex] || equipment.image_url}
                 alt={equipment.name}
                 category={equipment.category}
                 equipmentSubtype={equipment.equipment_subtype || equipment.tractor_type}
@@ -279,6 +322,22 @@ export const EquipmentDetails: React.FC = () => {
                 units={equipment.units_available}
                 className="details-image"
               />
+              {galleryPhotos.length > 1 && (
+                <div className="equipment-photo-thumbnails" aria-label="Equipment photographs">
+                  {galleryPhotos.map((photo, index) => (
+                    <button
+                      type="button"
+                      key={photo}
+                      className={`equipment-photo-thumbnail ${photoIndex === index ? 'is-selected' : ''}`}
+                      onClick={() => setPhotoIndex(index)}
+                      aria-label={`Show equipment photo ${index + 1}`}
+                      aria-pressed={photoIndex === index}
+                    >
+                      <img src={photo} alt="" />
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="details-category-tag">{equipment.category}</div>
               <div className="details-units-tag">
                 <Layers size={14} />
@@ -375,10 +434,12 @@ export const EquipmentDetails: React.FC = () => {
                   <UserIcon size={24} />
                 </div>
                 <div>
-                  <h4 className="owner-name">{equipment.owner_name || 'Verified Agri Custodian'}</h4>
-                  <div className="owner-badge">
-                    <ShieldCheck size={15} className="text-emerald" />
-                    <span>Verified Bellary Raitha Mitra (Machinery Owner)</span>
+                  <h4 className="owner-name">{equipment.owner_name || 'Equipment owner'}</h4>
+                  <div className={`owner-badge owner-verification-${ownerVerificationStatus}`}>
+                    {ownerVerificationStatus === 'approved'
+                      ? <ShieldCheck size={15} className="text-emerald" />
+                      : <AlertCircle size={15} />}
+                    <span>{ownerVerificationLabels[ownerVerificationStatus]}</span>
                   </div>
                 </div>
               </div>
@@ -711,9 +772,12 @@ export const EquipmentDetails: React.FC = () => {
                       </div>
                       <small className="estimate-hint">
                         {requestType === 'Rental'
-                          ? `₹${formatPrice(equipment.rental_price_per_day)}/day × ${rentalDays} days in Bellary`
+                          ? seasonalRatesError
+                            ? 'Could not load seasonal prices; the owner will confirm the final rental amount.'
+                            : `Seasonal rates are applied to the selected dates. Delivery fees are included when selected.`
                           : 'Official equipment purchase rate'}
                       </small>
+                      {seasonalRatesError && <small className="text-red-600" role="status">{seasonalRatesError}</small>}
                     </div>
 
                     <button

@@ -113,7 +113,7 @@ export const APMCGatePassModal: React.FC<APMCGatePassModalProps> = ({ enquiry, o
           {/* Owner & Custodian Block */}
           <div className="pass-owner-block">
             <div className="owner-pass-info">
-              <strong>Machinery Owner / Custodian:</strong> {enquiry.owner_name || 'Verified Bellary Lender'} • Contact: <strong>+91 {enquiry.owner_phone || '98450 33445'}</strong>
+              <strong>Machinery Owner / Custodian:</strong> {enquiry.owner_name || 'Equipment owner'} • Contact: <strong>+91 {enquiry.owner_phone || '98450 33445'}</strong>
             </div>
             {enquiry.owner_note && (
               <div className="owner-note-pass">

@@ -95,7 +95,7 @@ export const Home: React.FC = () => {
             </p>
 
             <p className="hero-subtitle">
-              Connecting local farmers with verified tractor, harvester, and tiller owners across Siruguppa, Kampli,
+              Connecting local farmers with tractor, harvester, and tiller owners across Siruguppa, Kampli,
               Kurugodu, Hospet, and Sandur. Rent affordably or purchase modern farm implements directly.
             </p>
 
@@ -146,11 +146,6 @@ export const Home: React.FC = () => {
               <div className="stat-item">
                 <span className="stat-number">₹300+</span>
                 <span className="stat-label">Daily Rates from</span>
-              </div>
-              <div className="stat-separator"></div>
-              <div className="stat-item">
-                <span className="stat-number">100%</span>
-                <span className="stat-label">Verified Owners</span>
               </div>
             </div>
           </div>

@@ -21,6 +21,10 @@ export interface Equipment {
   owner_phone?: string;
   owner_id?: number;
   created_at?: string;
+  is_active?: boolean;
+  is_deleted?: boolean;
+  photos?: string[];
+  owner_verification_status?: OwnerVerification['status'];
 }
 
 export interface EquipmentAvailability {
@@ -170,4 +174,85 @@ export interface VillageDistanceResult {
   transit_time_mins: number;
   estimated_delivery_fee: number;
   fuel_estimate_liters: number;
+}
+
+export type OwnerDocumentType = 'aadhaar' | 'pan' | 'farm_registration';
+
+export interface OwnerVerification {
+  status: 'not_submitted' | 'pending' | 'approved' | 'rejected';
+  document_type?: OwnerDocumentType;
+  submitted_at?: string;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+}
+
+export interface OwnerVerificationQueueItem {
+  id: number;
+  owner_id: number;
+  owner_name: string;
+  owner_email: string;
+  owner_village: string;
+  document_type: OwnerDocumentType;
+  status: 'pending';
+  submitted_at: string;
+}
+
+export interface OwnerEquipmentMedia {
+  id: number;
+  kind: 'photo' | 'inspection';
+  mime_type: string;
+  created_at: string;
+  url?: string | null;
+  document_url?: string | null;
+}
+
+export interface SeasonalRate {
+  id: number;
+  start_date: string;
+  end_date: string;
+  daily_price: number;
+}
+
+export interface MaintenanceRecord {
+  id: number;
+  service_date: string;
+  details: string;
+  cost: number;
+  next_due_date?: string | null;
+}
+
+export interface OwnerInsights {
+  total_listings: number;
+  active_listings: number;
+  total_bookings: number;
+  pending_bookings: number;
+  completed_bookings: number;
+  completed_booking_value: number;
+  fulfilment_rate: number;
+  average_rating: number;
+  review_count: number;
+  verification_status: OwnerVerification['status'];
+  recorded_earnings: number;
+  payment_count: number;
+}
+
+export interface OwnerPayment {
+  id: number;
+  enquiry_id: number;
+  amount: number;
+  paid_at: string;
+  note?: string | null;
+  created_at: string;
+  equipment_name: string;
+}
+
+export interface OwnerPaymentBooking {
+  enquiry_id: number;
+  equipment_name: string;
+  estimated_amount: number;
+}
+
+export interface OwnerPaymentsData {
+  payments: OwnerPayment[];
+  eligible_bookings: OwnerPaymentBooking[];
 }

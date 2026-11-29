@@ -15,7 +15,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
-  const handleDemoSelect = async (role: 'renter' | 'lender' | 'frontdesk' | 'admin') => {
+  const handleDemoSelect = async (role: 'renter' | 'lender' | 'frontdesk') => {
     setError(null);
     try {
       await loginDemo(role);
@@ -101,13 +101,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
           >
             🏢 Login as Bellary Central Front Desk Operator
           </button>
-          <button
-            onClick={() => handleDemoSelect('admin')}
-            disabled={loading}
-            className="demo-frontdesk-link"
-          >
-            🛡️ Login as Administrator
-          </button>
         </div>
 
         <div className="auth-divider">
@@ -153,7 +146,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
 
         <div className="auth-modal-footer">
           <ShieldCheck size={14} className="text-emerald" />
-          <span>Verified Bellary Agricultural Equipment Network</span>
+          <span>Bellary Agricultural Equipment Network</span>
         </div>
       </div>
     </div>

@@ -1,0 +1,440 @@
+import base64
+import os
+import tempfile
+import unittest
+from datetime import date, timedelta
+
+from fastapi import HTTPException
+
+import main
+import provision_admin
+
+
+class OwnerMarketplaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_paths = (main.DB_PATH, main.UPLOAD_DIR, main.PRIVATE_UPLOAD_DIR)
+        self.original_app_env = os.environ.get("APP_ENV")
+        os.environ["APP_ENV"] = "development"
+        main.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
+        main.UPLOAD_DIR = os.path.join(self.temp_dir.name, "uploads")
+        main.PRIVATE_UPLOAD_DIR = os.path.join(self.temp_dir.name, "private_uploads")
+        os.makedirs(main.UPLOAD_DIR)
+        os.makedirs(main.PRIVATE_UPLOAD_DIR)
+        main.init_db()
+
+        conn = main.get_db_connection()
+        conn.execute(
+            """INSERT INTO users (name, email, password, role, village, phone)
+            VALUES (?, ?, ?, 'admin', ?, ?)""",
+            (
+                "Test Administrator",
+                "test-admin@example.test",
+                main._hash_password("test-admin-password"),
+                "Bellary Central",
+                "9999999998",
+            ),
+        )
+        conn.commit()
+        self.owner = dict(conn.execute("SELECT * FROM users WHERE role = 'lender' LIMIT 1").fetchone())
+        self.renter = dict(conn.execute("SELECT * FROM users WHERE role = 'renter' LIMIT 1").fetchone())
+        self.admin = dict(conn.execute("SELECT * FROM users WHERE role = 'admin' LIMIT 1").fetchone())
+        conn.close()
+        for actor in (self.owner, self.renter, self.admin):
+            token = main._create_jwt(actor["id"], actor["role"], "access", 30)
+            actor.update(main.get_current_user(f"Bearer {token}"))
+
+        self.original_notifier = main._notify_booking_parties
+        main._notify_booking_parties = lambda *args, **kwargs: None
+
+    def tearDown(self):
+        main._notify_booking_parties = self.original_notifier
+        main.DB_PATH, main.UPLOAD_DIR, main.PRIVATE_UPLOAD_DIR = self.original_paths
+        if self.original_app_env is None:
+            os.environ.pop("APP_ENV", None)
+        else:
+            os.environ["APP_ENV"] = self.original_app_env
+        self.temp_dir.cleanup()
+
+    def create_listing(self):
+        return main.create_equipment(
+            main.EquipmentCreate(
+                name="Marketplace Test Tractor",
+                category="Tractor",
+                description="A test listing for owner marketplace verification.",
+                village="Siruguppa",
+                rental_price_per_day=1000,
+                purchase_price=500000,
+                owner_name="Ignored client name",
+                owner_phone="0000000000",
+            ),
+            self.owner,
+        )
+
+    def test_verification_documents_are_private_and_admin_reviewable(self):
+        listing = self.create_listing()
+        self.assertEqual(
+            main.get_equipment_detail(listing["id"])["owner_verification_status"],
+            "not_submitted",
+        )
+        pdf_data = base64.b64encode(b"%PDF-1.7\nprivate test document").decode()
+        result = main.submit_owner_verification(
+            main.OwnerVerificationSubmission(
+                document_type="farm_registration",
+                filename="registration.pdf",
+                mime_type="application/pdf",
+                file_base64=f"data:application/pdf;base64,{pdf_data}",
+            ),
+            self.owner,
+        )
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(
+            main.get_equipment_detail(listing["id"])["owner_verification_status"],
+            "pending",
+        )
+
+        conn = main.get_db_connection()
+        submission = conn.execute(
+            "SELECT id, stored_file FROM owner_verifications WHERE owner_id = ?",
+            (self.owner["id"],),
+        ).fetchone()
+        conn.close()
+        stored_path = os.path.join(main.PRIVATE_UPLOAD_DIR, submission["stored_file"])
+        self.assertTrue(os.path.isfile(stored_path))
+        self.assertFalse(os.path.isfile(os.path.join(main.UPLOAD_DIR, submission["stored_file"])))
+        self.assertEqual(len(main.get_pending_owner_verifications(self.admin)), 1)
+
+        with self.assertRaises(HTTPException) as denied:
+            main.get_owner_verification_document(submission["id"], self.renter)
+        self.assertEqual(denied.exception.status_code, 403)
+
+        reviewed = main.review_owner_verification(
+            submission["id"],
+            main.OwnerVerificationReview(status="approved", note="Registration checked."),
+            self.admin,
+        )
+        self.assertEqual(reviewed["status"], "approved")
+        self.assertEqual(main.get_owner_verification(self.owner)["status"], "approved")
+        self.assertEqual(
+            main.get_equipment_detail(listing["id"])["owner_verification_status"],
+            "approved",
+        )
+
+    def test_admin_demo_login_is_disabled(self):
+        with self.assertRaises(HTTPException) as denied:
+            main.demo_login(main.DemoLogin(role="admin"))
+        self.assertEqual(denied.exception.status_code, 403)
+
+    def test_production_initialization_does_not_seed_demo_accounts_or_listings(self):
+        original_db_path = main.DB_PATH
+        production_db_path = os.path.join(self.temp_dir.name, "production.db")
+        os.environ["APP_ENV"] = "production"
+        main.DB_PATH = production_db_path
+        try:
+            main.init_db()
+            conn = main.get_db_connection()
+            user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            equipment_count = conn.execute("SELECT COUNT(*) FROM equipment").fetchone()[0]
+            conn.close()
+        finally:
+            main.DB_PATH = original_db_path
+            os.environ["APP_ENV"] = "development"
+        self.assertEqual(user_count, 0)
+        self.assertEqual(equipment_count, 0)
+
+    def test_legacy_seeded_demo_credentials_are_disabled_in_production(self):
+        conn = main.get_db_connection()
+        conn.execute(
+            """INSERT INTO users (name, email, password, role, village, phone)
+            VALUES (?, ?, ?, 'admin', ?, ?)""",
+            (
+                "Legacy Demo Administrator",
+                "admin@smartequip.in",
+                main._hash_password("admin123"),
+                "Bellary Central",
+                "9999999994",
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        os.environ["APP_ENV"] = "production"
+        try:
+            main.init_db()
+        finally:
+            os.environ["APP_ENV"] = "development"
+        with self.assertRaises(HTTPException) as denied:
+            main.login_user(main.UserLogin(email="admin@smartequip.in", password="admin123"))
+        self.assertEqual(denied.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as demo_disabled:
+            main.demo_login(main.DemoLogin(role="lender"))
+        self.assertEqual(demo_disabled.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as lender_disabled:
+            main.login_user(main.UserLogin(email="lender@smartequip.in", password="lender123"))
+        self.assertEqual(lender_disabled.exception.status_code, 403)
+
+    def test_admin_provisioning_requires_unique_email_and_strong_password(self):
+        provision_admin.create_admin_account(
+            "provisioned-admin@example.test",
+            "Provisioned Administrator",
+            "Bellary Central",
+            "9999999997",
+            "a-strong-admin-password",
+        )
+        conn = main.get_db_connection()
+        provisioned = conn.execute(
+            "SELECT email, role, password FROM users WHERE email = ?",
+            ("provisioned-admin@example.test",),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(provisioned["role"], "admin")
+        self.assertTrue(main._verify_password("a-strong-admin-password", provisioned["password"]))
+
+        with self.assertRaises(ValueError):
+            provision_admin.create_admin_account(
+                "provisioned-admin@example.test",
+                "Duplicate Administrator",
+                "Bellary Central",
+                "9999999996",
+                "a-strong-admin-password",
+            )
+        with self.assertRaises(ValueError):
+            provision_admin.create_admin_account(
+                "another-admin@example.test",
+                "Weak Administrator",
+                "Bellary Central",
+                "9999999995",
+                "short",
+            )
+
+    def test_listing_controls_media_seasonal_pricing_and_maintenance(self):
+        baseline_insights = main.get_owner_insights(self.owner)
+        listing = self.create_listing()
+        equipment_id = listing["id"]
+        self.assertEqual(listing["owner_id"], self.owner["id"])
+        updated = main.update_owner_equipment(
+            equipment_id,
+            main.EquipmentUpdate(name="Updated Marketplace Tractor"),
+            self.owner,
+        )
+        self.assertEqual(updated["name"], "Updated Marketplace Tractor")
+        main.init_db()
+        self.assertIn(
+            equipment_id,
+            [item["id"] for item in main.get_owner_equipment(self.owner)],
+        )
+
+        start = date.today() + timedelta(days=40)
+        end = start + timedelta(days=1)
+        main.add_owner_seasonal_rate(
+            equipment_id,
+            main.SeasonalRateCreate(
+                start_date=start.isoformat(),
+                end_date=end.isoformat(),
+                daily_price=2500,
+            ),
+            self.owner,
+        )
+        conn = main.get_db_connection()
+        estimated = main._estimate_rental_amount(
+            conn.cursor(), equipment_id, start, 2, listing["rental_price_per_day"]
+        )
+        conn.close()
+        self.assertEqual(estimated, 5000)
+        enquiry = main.submit_enquiry(
+            main.EnquiryCreate(
+                equipment_id=equipment_id,
+                user_id=self.renter["id"],
+                request_type="Rental",
+                customer_name="Test Farmer",
+                phone="9999999999",
+                start_date=start.isoformat(),
+                rental_days=2,
+            )
+        )
+        self.assertEqual(enquiry["estimated_amount"], 5000)
+        insights = main.get_owner_insights(self.owner)
+        self.assertEqual(insights["active_listings"], baseline_insights["active_listings"] + 1)
+        self.assertEqual(insights["pending_bookings"], baseline_insights["pending_bookings"] + 1)
+        with self.assertRaises(HTTPException) as overlap:
+            main.add_owner_seasonal_rate(
+                equipment_id,
+                main.SeasonalRateCreate(
+                    start_date=start.isoformat(),
+                    end_date=end.isoformat(),
+                    daily_price=3000,
+                ),
+                self.owner,
+            )
+        self.assertEqual(overlap.exception.status_code, 409)
+
+        png_data = base64.b64encode(b"\x89PNG\r\n\x1a\nmarketplace-test").decode()
+        main.add_owner_equipment_media(
+            equipment_id,
+            main.OwnerMediaUpload(
+                kind="photo",
+                filename="tractor.png",
+                mime_type="image/png",
+                file_base64=png_data,
+            ),
+            self.owner,
+        )
+        pdf_data = base64.b64encode(b"%PDF-1.7\ninspection test").decode()
+        main.add_owner_equipment_media(
+            equipment_id,
+            main.OwnerMediaUpload(
+                kind="inspection",
+                filename="inspection.pdf",
+                mime_type="application/pdf",
+                file_base64=pdf_data,
+            ),
+            self.owner,
+        )
+        owner_media = main.get_owner_equipment_media(equipment_id, self.owner)
+        self.assertEqual([item["kind"] for item in owner_media], ["photo", "inspection"])
+        inspection = next(item for item in owner_media if item["kind"] == "inspection")
+        private_response = main.get_owner_equipment_document(inspection["id"], self.owner)
+        self.assertTrue(private_response.path.startswith(main.PRIVATE_UPLOAD_DIR))
+        public_listing = next(item for item in main.get_equipment() if item["id"] == equipment_id)
+        self.assertEqual(len(public_listing["photos"]), 1)
+
+        main.add_owner_maintenance(
+            equipment_id,
+            main.MaintenanceCreate(
+                service_date=date.today().isoformat(),
+                details="Seasonal service",
+                cost=800,
+                next_due_date=(date.today() + timedelta(days=90)).isoformat(),
+            ),
+            self.owner,
+        )
+        self.assertEqual(len(main.get_owner_maintenance(equipment_id, self.owner)), 1)
+
+        main.set_owner_equipment_status(
+            equipment_id, main.EquipmentActiveUpdate(is_active=False), self.owner
+        )
+        self.assertNotIn(equipment_id, [item["id"] for item in main.get_equipment()])
+        main.set_owner_equipment_status(
+            equipment_id, main.EquipmentActiveUpdate(is_active=True), self.owner
+        )
+        main.delete_owner_equipment(equipment_id, self.owner)
+        self.assertNotIn(equipment_id, [item["id"] for item in main.get_owner_equipment(self.owner)])
+
+    def test_owner_listing_and_media_are_isolated_by_owner(self):
+        listing = self.create_listing()
+        other_owner = main.register_user(
+            main.UserRegister(
+                name="Second Equipment Owner",
+                email="another-owner@example.test",
+                password="test-password",
+                role="lender",
+                village="Kampli",
+                phone="9999999999",
+            )
+        )
+        other_actor = main.get_current_user(f"Bearer {other_owner['access_token']}")
+        with self.assertRaises(HTTPException) as denied:
+            main.update_owner_equipment(
+                listing["id"],
+                main.EquipmentUpdate(name="Someone else's equipment"),
+                other_actor,
+            )
+        self.assertEqual(denied.exception.status_code, 404)
+
+    def test_owner_payment_records_require_completed_owned_bookings(self):
+        listing = self.create_listing()
+        enquiry = main.submit_enquiry(
+            main.EnquiryCreate(
+                equipment_id=listing["id"],
+                user_id=self.renter["id"],
+                request_type="Purchase",
+                customer_name="Test Farmer",
+                phone="9999999999",
+            )
+        )
+        conn = main.get_db_connection()
+        conn.execute(
+            "UPDATE enquiries SET status = 'Completed' WHERE id = ?",
+            (enquiry["id"],),
+        )
+        conn.commit()
+        conn.close()
+
+        payment = main.add_owner_payment(
+            main.OwnerPaymentCreate(
+                enquiry_id=enquiry["id"],
+                amount=125000,
+                paid_at=date.today().isoformat(),
+                note="Initial settlement",
+            ),
+            self.owner,
+        )
+        self.assertGreater(payment["id"], 0)
+        payment_data = main.get_owner_payments(self.owner)
+        self.assertEqual(len(payment_data["payments"]), 1)
+        self.assertEqual(payment_data["payments"][0]["amount"], 125000)
+        self.assertEqual(
+            [booking["enquiry_id"] for booking in payment_data["eligible_bookings"]],
+            [enquiry["id"]],
+        )
+        self.assertEqual(main.get_owner_insights(self.owner)["recorded_earnings"], 125000)
+
+        other_owner = main.register_user(
+            main.UserRegister(
+                name="Second Equipment Owner",
+                email="another-owner@example.test",
+                password="test-password",
+                role="lender",
+                village="Kampli",
+                phone="9999999999",
+            )
+        )
+        other_actor = main.get_current_user(f"Bearer {other_owner['access_token']}")
+        with self.assertRaises(HTTPException) as denied:
+            main.add_owner_payment(
+                main.OwnerPaymentCreate(
+                    enquiry_id=enquiry["id"],
+                    amount=1,
+                    paid_at=date.today().isoformat(),
+                ),
+                other_actor,
+            )
+        self.assertEqual(denied.exception.status_code, 404)
+
+        pending = main.submit_enquiry(
+            main.EnquiryCreate(
+                equipment_id=listing["id"],
+                user_id=self.renter["id"],
+                request_type="Purchase",
+                customer_name="Test Farmer",
+                phone="9999999999",
+            )
+        )
+        with self.assertRaises(HTTPException) as incomplete:
+            main.add_owner_payment(
+                main.OwnerPaymentCreate(
+                    enquiry_id=pending["id"],
+                    amount=1,
+                    paid_at=date.today().isoformat(),
+                ),
+                self.owner,
+            )
+        self.assertEqual(incomplete.exception.status_code, 409)
+
+        with self.assertRaises(HTTPException) as future_date:
+            main.add_owner_payment(
+                main.OwnerPaymentCreate(
+                    enquiry_id=enquiry["id"],
+                    amount=1,
+                    paid_at=(date.today() + timedelta(days=1)).isoformat(),
+                ),
+                self.owner,
+            )
+        self.assertEqual(future_date.exception.status_code, 400)
+
+        main.delete_owner_payment(payment["id"], self.owner)
+        self.assertEqual(main.get_owner_insights(self.owner)["recorded_earnings"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
