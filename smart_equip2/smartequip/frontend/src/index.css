@@ -1463,6 +1463,26 @@ input, select, textarea {
   overflow: hidden;
 }
 
+.lender-management-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 24px;
+}
+
+.lender-management-card h3,
+.lender-management-card p {
+  margin: 0;
+}
+
+.lender-management-card h3 {
+  color: var(--slate-900);
+}
+
+.lender-management-card p {
+  color: var(--slate-600);
+}
+
 .enquiry-tabs {
   display: flex;
   background-color: var(--slate-100);
@@ -5576,6 +5596,41 @@ body {
     border: 1px solid #dce8df;
     border-radius: 1rem;
     background: #fff;
+  }
+
+  .owner-marketplace-owner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .owner-marketplace-owner > .owner-listings-heading {
+    order: 1;
+  }
+
+  .owner-marketplace-owner > .owner-listing-list,
+  .owner-marketplace-owner > .owner-empty {
+    order: 2;
+  }
+
+  .owner-marketplace-owner > .owner-tools-panel {
+    order: 3;
+  }
+
+  .owner-marketplace-owner > .owner-insights-grid {
+    order: 4;
+  }
+
+  .owner-marketplace-owner > .owner-disclaimer {
+    order: 5;
+  }
+
+  .owner-marketplace-owner > .owner-payment-panel {
+    order: 6;
+  }
+
+  .owner-marketplace-owner > .owner-verification-panel {
+    order: 7;
   }
 
   .owner-insights-grid {

@@ -323,7 +323,7 @@ export const OwnerMarketplace: React.FC = () => {
   const selectedEquipment = listings.find((listing) => listing.id === selectedId);
 
   return (
-    <section className="dashboard-section owner-marketplace">
+    <section className="dashboard-section owner-marketplace owner-marketplace-owner">
       <div className="dashboard-section-header">
         <div>
           <h2 className="section-title">Equipment owner marketplace</h2>

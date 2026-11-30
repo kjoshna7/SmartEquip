@@ -3363,12 +3363,12 @@ def submit_enquiry(
     rental_start = None
     if enquiry.request_type not in {"Rental", "Purchase"}:
         raise HTTPException(status_code=400, detail="Request type must be Rental or Purchase.")
+    if actor["role"] == "lender":
+        raise HTTPException(
+            status_code=403,
+            detail="Lender accounts manage equipment and cannot submit rental or purchase requests.",
+        )
     if enquiry.request_type == "Rental":
-        if actor and actor["role"] == "lender":
-            raise HTTPException(
-                status_code=403,
-                detail="Lender accounts cannot submit rental requests. Sign in with a renter account to rent equipment.",
-            )
         if not enquiry.start_date or enquiry.rental_days is None:
             raise HTTPException(status_code=400, detail="Rental requests require a start date and duration.")
         rental_start = _parse_availability_date(enquiry.start_date)

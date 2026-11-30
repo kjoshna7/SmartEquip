@@ -103,6 +103,23 @@ class OwnerMarketplaceTests(unittest.TestCase):
 
         self.assertEqual(denied.exception.status_code, 403)
 
+    def test_lender_cannot_submit_purchase_request(self):
+        token = main._create_jwt(self.owner["id"], "lender", "access", 30)
+
+        with self.assertRaises(HTTPException) as denied:
+            main.submit_enquiry(
+                main.EnquiryCreate(
+                    equipment_id=1,
+                    user_id=self.owner["id"],
+                    request_type="Purchase",
+                    customer_name="Test Lender",
+                    phone="9999999999",
+                ),
+                authorization=f"Bearer {token}",
+            )
+
+        self.assertEqual(denied.exception.status_code, 403)
+
     def test_anonymous_cannot_submit_booking_request(self):
         with self.assertRaises(HTTPException) as denied:
             main.submit_enquiry(

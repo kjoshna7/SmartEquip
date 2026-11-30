@@ -138,12 +138,6 @@ export const EquipmentDetails: React.FC = () => {
   }, [equipment]);
 
   useEffect(() => {
-    if (user?.role === 'lender' && equipment?.is_available_for_purchase) {
-      setRequestType('Purchase');
-    }
-  }, [equipment?.id, user?.role]);
-
-  useEffect(() => {
     if (!equipment || !user || !['renter', 'farmer'].includes(user.role)) {
       setActiveUserBookings([]);
       setUserBookingsError(null);
@@ -488,7 +482,7 @@ export const EquipmentDetails: React.FC = () => {
                   {equipment.is_available_for_rent && user?.role !== 'lender' && (
                     <span className="badge badge-rent">Available for Rent</span>
                   )}
-                  {equipment.is_available_for_purchase && (
+                  {equipment.is_available_for_purchase && user?.role !== 'lender' && (
                     <span className="badge badge-buy">Available for Purchase</span>
                   )}
                 </div>
@@ -590,6 +584,20 @@ export const EquipmentDetails: React.FC = () => {
           <div className="details-sidebar-col">
             <div className="enquiry-card-wrapper sticky-sidebar">
               <div className="enquiry-card">
+                {user?.role === 'lender' ? (
+                  <div className="lender-management-card">
+                    <Tractor size={32} className="text-emerald" />
+                    <h3>Manage your equipment</h3>
+                    <p>
+                      Lender accounts manage their listings and incoming rental requests from the Lender Hub.
+                      Rental and purchase requests are available to renter accounts.
+                    </p>
+                    <Link to="/dashboard" className="btn btn-primary btn-block">
+                      Open Lender Hub
+                    </Link>
+                  </div>
+                ) : (
+                  <>
                 {/* Tabs */}
                 <div className="enquiry-tabs">
                   {equipment.is_available_for_rent && (
@@ -634,11 +642,7 @@ export const EquipmentDetails: React.FC = () => {
                 </div>
 
                 {/* Success Confirmation Modal / Banner */}
-                {user?.role === 'lender' && !equipment.is_available_for_purchase ? (
-                  <div className="alert alert-warning" role="status">
-                    Lender accounts cannot rent equipment, and this listing is not available for purchase.
-                  </div>
-                ) : enquirySuccess ? (
+                {enquirySuccess ? (
                   <div className="enquiry-success-box">
                     <div className="success-icon-wrap">
                       <CheckCircle2 size={42} className="text-emerald" />
@@ -952,7 +956,6 @@ export const EquipmentDetails: React.FC = () => {
                       type="submit"
                       formNoValidate={!user}
                       disabled={submitting || (
-                        (user?.role === 'lender' && requestType === 'Rental') ||
                         (!!user && requestType === 'Rental' &&
                           (availabilityLoading || !!availabilityError || !!getConflictingRentalDate() ||
                             !!getOverlappingUserBooking() || !!userBookingsError))
@@ -974,6 +977,8 @@ export const EquipmentDetails: React.FC = () => {
                       <span>Direct connection with {equipment.owner_name} in {equipment.village}.</span>
                     </p>
                   </form>
+                )}
+                  </>
                 )}
               </div>
             </div>

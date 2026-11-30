@@ -39,7 +39,6 @@ import {
   getCategories
 } from '../api';
 import { BookingWorkflowAction, EnquiryResponse, Equipment, EquipmentAvailability } from '../types';
-import EquipmentCard from '../components/EquipmentCard';
 import OwnerMarketplace from '../components/OwnerMarketplace';
 import ComplaintSubmission from '../components/ComplaintSubmission';
 import { CATEGORIES, CATEGORY_SUBTYPES, getDefaultEquipmentImage, VILLAGES } from '../data/equipment';
@@ -490,8 +489,6 @@ export const Dashboard: React.FC = () => {
             <span>{workflowError}</span>
           </div>
         )}
-        {(isRenter || isLender) && <ComplaintSubmission />}
-
         {/* ========================================================
             1. RENTER (Farmer) DASHBOARD VIEW
             ======================================================== */}
@@ -704,6 +701,7 @@ export const Dashboard: React.FC = () => {
             )}
           </div>
         )}
+        {isRenter && <ComplaintSubmission />}
 
         {/* ========================================================
             2. LENDER (Equipment Owner) DASHBOARD VIEW
@@ -934,36 +932,8 @@ export const Dashboard: React.FC = () => {
               )}
             </div>
 
-            {/* MY LISTED EQUIPMENT SECTION */}
-            <div className="dashboard-section mt-12">
-              <div className="dashboard-section-header">
-                <div>
-                  <h3 className="section-title">My Listed Machinery ({myEquipment.length} Models)</h3>
-                  <p className="section-subtitle">
-                    Agricultural equipment currently live in the Bellary rental & purchase directory
-                  </p>
-                </div>
-                <button onClick={() => setIsAddModalOpen(true)} className="btn btn-primary btn-sm">
-                  <PlusCircle size={16} />
-                  <span>List Another Machine</span>
-                </button>
-              </div>
-
-              <div className="equipment-grid">
-                {myEquipment.map((eq) => (
-                  <div className="owner-listing-card" key={eq.id}>
-                    <span className={`admin-status admin-status-${eq.approval_status || 'approved'}`}>
-                      {(eq.approval_status || 'approved').replace(/_/g, ' ')}
-                    </span>
-                    {eq.approval_status === 'pending' && <small>Waiting for administrator approval before appearing publicly.</small>}
-                    {eq.approval_status === 'rejected' && <small>{eq.approval_note || 'Update this listing and submit it for review again.'}</small>}
-                    <EquipmentCard equipment={eq} />
-                  </div>
-                ))}
-              </div>
-
-              {ownedEquipment.length > 0 && (
-                <section className="availability-manager" aria-labelledby="availability-heading">
+            {ownedEquipment.length > 0 && (
+                <section className="availability-manager mt-12" aria-labelledby="availability-heading">
                   <div className="availability-manager-heading">
                     <div>
                       <h3 id="availability-heading" className="section-title">
@@ -1096,9 +1066,9 @@ export const Dashboard: React.FC = () => {
                   </div>
                 </section>
               )}
-            </div>
           </div>
         )}
+        {isLender && <ComplaintSubmission />}
       </div>
 
       {/* ========================================================
