@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { X, Printer, Tractor } from 'lucide-react';
 import { EnquiryResponse } from '../types';
 
@@ -31,7 +32,7 @@ export const EquipmentDispatchPassModal: React.FC<EquipmentDispatchPassModalProp
     window.print();
   };
 
-  return (
+  return createPortal((
     <div className="gate-pass-overlay">
       <div className="gate-pass-modal">
         {/* Modal Controls - Hidden during print */}
@@ -155,5 +156,5 @@ export const EquipmentDispatchPassModal: React.FC<EquipmentDispatchPassModalProp
         </div>
       </div>
     </div>
-  );
+  ), document.body);
 };

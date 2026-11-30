@@ -179,6 +179,7 @@ export const AdminDashboard: React.FC = () => {
       return matchesSearch && matchesApproval;
     });
   }, [listings, listingSearch, listingApprovalFilter]);
+  const showListingDecisionColumn = listingApprovalFilter === 'all' || listingApprovalFilter === 'pending';
 
   useEffect(() => {
     if (user?.role === 'admin') void loadData();
@@ -466,7 +467,13 @@ export const AdminDashboard: React.FC = () => {
                 </div>
                 <div className="admin-table-scroll">
                   <table className="admin-table">
-                    <thead><tr><th>Equipment</th><th>Owner</th><th>Village / rates</th><th>Review status</th><th>Decision</th></tr></thead>
+                    <thead><tr>
+                      <th>Equipment</th>
+                      <th>Owner</th>
+                      <th>Village / rates</th>
+                      <th>Review status</th>
+                      {showListingDecisionColumn && <th>Decision</th>}
+                    </tr></thead>
                     <tbody>
                       {filteredListings.map((listing) => (
                         <tr key={listing.id}>
@@ -474,31 +481,44 @@ export const AdminDashboard: React.FC = () => {
                           <td>{listing.owner_name || 'Unassigned'}<small>{listing.owner_email || ''}</small></td>
                           <td>{listing.village}<small>{money(listing.rental_price_per_day)} / day · Purchase {money(listing.purchase_price)}</small></td>
                           <td><StatusBadge value={listing.approval_status} />{listing.approval_note && <small>{listing.approval_note}</small>}</td>
-                          <td>
-                            <input
-                              className="admin-review-note"
-                              value={listingNotes[listing.id] ?? ''}
-                              onChange={(event) => setListingNotes((value) => ({ ...value, [listing.id]: event.target.value }))}
-                              placeholder="Review note (required to reject)"
-                              aria-label={`Review note for listing ${listing.id}`}
-                            />
-                            {!listingNotes[listing.id]?.trim() && (
-                              <small>A reason is required to reject this listing.</small>
-                            )}
-                            <div className="admin-row-actions">
-                              <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void runAction(
-                                () => reviewAdminListing(listing.id, 'approved', listingNotes[listing.id]),
-                                'Listing approved and published.'
-                              )}>Approve</button>
-                              <button className="btn btn-sm btn-outline" disabled={busy || !listingNotes[listing.id]?.trim()} onClick={() => void runAction(
-                                () => reviewAdminListing(listing.id, 'rejected', listingNotes[listing.id]),
-                                'Listing rejected and hidden.'
-                              )}>Reject</button>
-                            </div>
-                          </td>
+                          {showListingDecisionColumn && (
+                            <td>
+                              {listing.approval_status === 'pending' ? (
+                                <>
+                                  <input
+                                    className="admin-review-note"
+                                    value={listingNotes[listing.id] ?? ''}
+                                    onChange={(event) => setListingNotes((value) => ({ ...value, [listing.id]: event.target.value }))}
+                                    placeholder="Review note (required to reject)"
+                                    aria-label={`Review note for listing ${listing.id}`}
+                                  />
+                                  {!listingNotes[listing.id]?.trim() && (
+                                    <small>A reason is required to reject this listing.</small>
+                                  )}
+                                  <div className="admin-row-actions">
+                                    <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void runAction(
+                                      () => reviewAdminListing(listing.id, 'approved', listingNotes[listing.id]),
+                                      'Listing approved and published.'
+                                    )}>Approve</button>
+                                    <button className="btn btn-sm btn-outline" disabled={busy || !listingNotes[listing.id]?.trim()} onClick={() => void runAction(
+                                      () => reviewAdminListing(listing.id, 'rejected', listingNotes[listing.id]),
+                                      'Listing rejected and hidden.'
+                                    )}>Reject</button>
+                                  </div>
+                                </>
+                              ) : (
+                                <span>No action needed</span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       ))}
-                      {filteredListings.length === 0 && <EmptyRow columns={5} text="No listings match these filters." />}
+                      {filteredListings.length === 0 && (
+                        <EmptyRow
+                          columns={showListingDecisionColumn ? 5 : 4}
+                          text="No listings match these filters."
+                        />
+                      )}
                     </tbody>
                   </table>
                 </div>

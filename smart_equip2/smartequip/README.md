@@ -72,6 +72,10 @@ Verification files are stored separately from public listing uploads and are ser
 
 To create an administrator for a local database, run `python provision_admin.py` from the `backend` directory. The command creates a new administrator using a password entered in the terminal; there is no seeded administrator account or administrator demo login. Administrators sign in through the standard email/password form. Demo login is disabled unless `APP_ENV` is explicitly set to `development` or `test`; production startup also deactivates legacy accounts that still use the known demo credentials.
 
+To change an existing administrator's login email in the local database, run `python change_admin_email.py` from the `backend` directory after starting the backend once. The command prompts for the current email and new email, updates the account in place, and leaves its password unchanged.
+
+If the email already belongs to an existing account and that account should become an administrator, run `python promote_admin.py` from the `backend` directory. This preserves the account and its linked records, keeps its existing password, and leaves the current administrator account unchanged. The promoted account signs in with its existing password.
+
 After signing in with a provisioned administrator account, open `/admin` to review accounts and owner documents, approve listings, manage complaints and disputes, update categories, and view reports. Newly created or edited listings stay out of public search until approved. Owner-entered payment records are reported as reported revenue and are not independently verified.
 
 ---

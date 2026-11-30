@@ -9,6 +9,8 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 import main
+import change_admin_email
+import promote_admin
 import provision_admin
 
 
@@ -721,6 +723,55 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 "9999999995",
                 "short",
             )
+
+    def test_admin_email_change_updates_only_target_admin_and_rejects_conflicts(self):
+        admin_id = self.admin["id"]
+        original_password = self.admin["password"]
+        change_admin_email.change_admin_email(
+            " TEST-ADMIN@example.test ",
+            "  new-admin@example.test  ",
+        )
+
+        conn = main.get_db_connection()
+        updated_admin = conn.execute(
+            "SELECT id, email, password, role FROM users WHERE id = ?",
+            (admin_id,),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(updated_admin["email"], "new-admin@example.test")
+        self.assertEqual(updated_admin["password"], original_password)
+        self.assertEqual(updated_admin["role"], "admin")
+
+        with self.assertRaisesRegex(ValueError, "already belongs"):
+            change_admin_email.change_admin_email(
+                "new-admin@example.test",
+                self.renter["email"],
+            )
+        with self.assertRaisesRegex(ValueError, "No administrator"):
+            change_admin_email.change_admin_email(
+                "missing-admin@example.test",
+                "another-admin@example.test",
+            )
+
+    def test_promoting_existing_account_preserves_its_identity_and_password(self):
+        account_id = self.renter["id"]
+        account_email = self.renter["email"]
+        original_password = self.renter["password"]
+        promote_admin.promote_account_to_admin(account_email)
+
+        conn = main.get_db_connection()
+        promoted_account = conn.execute(
+            "SELECT id, email, password, role, email_verified, account_verification_status "
+            "FROM users WHERE id = ?",
+            (account_id,),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(promoted_account["id"], account_id)
+        self.assertEqual(promoted_account["email"], account_email)
+        self.assertEqual(promoted_account["password"], original_password)
+        self.assertEqual(promoted_account["role"], "admin")
+        self.assertEqual(promoted_account["email_verified"], 1)
+        self.assertEqual(promoted_account["account_verification_status"], "verified")
 
     def test_listing_controls_media_seasonal_pricing_and_maintenance(self):
         baseline_insights = main.get_owner_insights(self.owner)
