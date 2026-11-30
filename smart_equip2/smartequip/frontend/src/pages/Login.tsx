@@ -14,6 +14,13 @@ export const Login: React.FC = () => {
   const [verificationOtpSent, setVerificationOtpSent] = useState(false);
   const [verificationOtp, setVerificationOtp] = useState('');
   const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [forgotPassword, setForgotPassword] = useState(false);
+  const [resetOtpSent, setResetOtpSent] = useState(false);
+  const [resetOtp, setResetOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const { loginCustom, loginDemo, loading } = useAuth();
   const navigate = useNavigate();
@@ -64,6 +71,64 @@ export const Login: React.FC = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleRequestPasswordResetOtp = async (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
+    setError(null);
+    setResetNotice(null);
+    setIsSubmitting(true);
+    try {
+      const result = await requestAuthOtp(email.trim(), 'reset_password');
+      setResetOtpSent(true);
+      setResetNotice(
+        result.development_otp
+          ? `Development OTP: ${result.development_otp}`
+          : `A password reset code has been sent to ${email.trim()}.`
+      );
+    } catch (err: any) {
+      setError(err.message || 'Could not send a password reset code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (newPassword !== confirmNewPassword) {
+      setError('The new passwords do not match.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setError('Your new password must be at least 8 characters.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await verifyAuthOtp(email.trim(), resetOtp, 'reset_password', newPassword);
+      setForgotPassword(false);
+      setResetOtpSent(false);
+      setResetOtp('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPassword('');
+      setSuccessMessage('Password reset successfully. Sign in with your new password.');
+    } catch (err: any) {
+      setError(err.message || 'Could not reset the password.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = () => {
+    setError(null);
+    setSuccessMessage(null);
+    setVerificationRequired(false);
+    setForgotPassword(true);
+    setResetOtpSent(false);
+    setResetOtp('');
+    setResetNotice(null);
   };
 
   const handleDemoClick = async (role: 'renter' | 'lender' | 'frontdesk') => {
@@ -127,9 +192,12 @@ export const Login: React.FC = () => {
             <span>{error}</span>
           </div>
         )}
+        {successMessage && (
+          <div className="alert alert-warning mb-4" role="status">{successMessage}</div>
+        )}
 
         {/* Role Toggle Tabs */}
-        <div className="auth-role-tabs mb-4">
+        <div className="auth-role-tabs mb-4" hidden={forgotPassword}>
           <button
             type="button"
             className={`role-tab ${selectedRole === 'renter' ? 'active' : ''}`}
@@ -146,7 +214,7 @@ export const Login: React.FC = () => {
           </button>
         </div>
 
-        <form onSubmit={handleStandardLogin} className="auth-form">
+        <form onSubmit={handleStandardLogin} className="auth-form" hidden={forgotPassword}>
           <div className="form-group mb-4">
             <label className="form-label">Email Address</label>
             <input
@@ -171,6 +239,12 @@ export const Login: React.FC = () => {
             />
           </div>
 
+          <div className="text-right mb-4">
+            <button type="button" onClick={handleForgotPassword} className="auth-link text-emerald font-semibold">
+              Forgot password?
+            </button>
+          </div>
+
           <button
             type="submit"
             disabled={isSubmitting || loading}
@@ -181,7 +255,102 @@ export const Login: React.FC = () => {
           </button>
         </form>
 
-        {verificationRequired && (
+        {forgotPassword && (
+          <section className="auth-form mt-4" aria-label="Reset password">
+            <h2 className="form-label font-bold">Reset your password</h2>
+            {!resetOtpSent ? (
+              <form onSubmit={handleRequestPasswordResetOtp}>
+                <div className="form-group mb-4">
+                  <label htmlFor="resetEmail" className="form-label">Account email address</label>
+                  <input
+                    id="resetEmail"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    className="form-control"
+                  />
+                </div>
+                <button type="submit" disabled={isSubmitting} className="btn btn-primary btn-block">
+                  {isSubmitting ? 'Sending code...' : 'Send password reset code'}
+                </button>
+              </form>
+            ) : (
+              <>
+                <p className="auth-subtitle">Enter the code sent to <strong>{email}</strong> and choose a new password.</p>
+                {resetNotice && <div className="alert alert-warning mb-4" role="status">{resetNotice}</div>}
+                <form onSubmit={handleResetPassword}>
+                  <div className="form-group mb-4">
+                    <label htmlFor="resetOtp" className="form-label">6-digit verification code</label>
+                    <input
+                      id="resetOtp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      pattern="[0-9]{6}"
+                      required
+                      value={resetOtp}
+                      onChange={(event) => setResetOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="form-control"
+                    />
+                  </div>
+                  <div className="form-group mb-4">
+                    <label htmlFor="newPassword" className="form-label">New password</label>
+                    <input
+                      id="newPassword"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                      className="form-control"
+                    />
+                  </div>
+                  <div className="form-group mb-4">
+                    <label htmlFor="confirmNewPassword" className="form-label">Confirm new password</label>
+                    <input
+                      id="confirmNewPassword"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={8}
+                      required
+                      value={confirmNewPassword}
+                      onChange={(event) => setConfirmNewPassword(event.target.value)}
+                      className="form-control"
+                    />
+                  </div>
+                  <button type="submit" disabled={isSubmitting} className="btn btn-primary btn-block">
+                    {isSubmitting ? 'Resetting password...' : 'Verify code and reset password'}
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  onClick={handleRequestPasswordResetOtp}
+                  disabled={isSubmitting}
+                  className="btn btn-outline btn-block mt-3"
+                >
+                  Resend code
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setForgotPassword(false);
+                setResetOtpSent(false);
+                setError(null);
+              }}
+              className="btn btn-outline btn-block mt-3"
+            >
+              Back to sign in
+            </button>
+          </section>
+        )}
+
+        {verificationRequired && !forgotPassword && (
           <div className="mt-4">
             {!verificationOtpSent ? (
               <button

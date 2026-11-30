@@ -1,5 +1,6 @@
 import base64
 import os
+import re
 import tempfile
 import unittest
 from datetime import date, timedelta
@@ -229,6 +230,49 @@ class OwnerMarketplaceTests(unittest.TestCase):
         self.assertIsNone(response["development_otp"])
         sender.assert_called_once()
         self.assertEqual(sender.call_args.args[0], registration.email)
+        subject, plain_message, html_message = sender.call_args.args[1:]
+        self.assertIn("verification", subject.lower())
+        self.assertIn("10 minutes", plain_message)
+        self.assertIn("10 minutes", html_message)
+        code_match = re.search(r"\b\d{6}\b", plain_message)
+        if code_match is None:
+            self.fail("OTP email text did not contain a six-digit code.")
+        self.assertIn(code_match.group(), html_message)
+        self.assertIn("Never share your OTP", html_message)
+
+    def test_password_reset_email_uses_reset_copy(self):
+        subject, plain_message, html_message = main._build_otp_email("123456", "reset_password")
+
+        self.assertIn("password reset", subject.lower())
+        self.assertIn("reset your SmartEquip password", html_message)
+        self.assertIn("123456", plain_message)
+        self.assertIn("123456", html_message)
+
+    def test_email_sender_includes_html_and_plain_text_alternatives(self):
+        with patch.dict(os.environ, {
+            "SMTP_HOST": "smtp.gmail.com",
+            "SMTP_FROM": "sender@gmail.com",
+            "SMTP_PORT": "587",
+            "SMTP_STARTTLS": "false",
+            "SMTP_USERNAME": "",
+        }):
+            with patch.object(main.smtplib, "SMTP") as smtp_factory:
+                sent, error = main._send_email_notification(
+                    "farmer@example.test",
+                    "Verification code",
+                    "Your code is 123456.",
+                    "<p>Your code is <strong>123456</strong>.</p>",
+                )
+
+        self.assertTrue(sent, error)
+        server = smtp_factory.return_value.__enter__.return_value
+        email = server.send_message.call_args.args[0]
+        self.assertEqual(email.get_content_type(), "multipart/alternative")
+        parts = list(email.iter_parts())
+        self.assertEqual(parts[0].get_content_type(), "text/plain")
+        self.assertEqual(parts[1].get_content_type(), "text/html")
+        self.assertIn("123456", parts[0].get_content())
+        self.assertIn("123456", parts[1].get_content())
 
     def test_otp_requests_are_rate_limited(self):
         registration = main.UserRegister(
@@ -249,6 +293,44 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 main.OTPRequest(email=registration.email, purpose="verify_email")
             )
         self.assertEqual(limited.exception.status_code, 429)
+
+    def test_password_reset_requires_valid_otp(self):
+        registration = main.UserRegister(
+            name="Password Reset Farmer",
+            email="password-reset@example.test",
+            password="old-password-123",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999992",
+        )
+        user = main.register_user(registration)
+        conn = main.get_db_connection()
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (user["id"],))
+        conn.commit()
+        conn.close()
+
+        response = main.request_auth_otp(
+            main.OTPRequest(email=registration.email, purpose="reset_password")
+        )
+        reset_payload = main.OTPVerify(
+            email=registration.email,
+            otp=response["development_otp"],
+            purpose="reset_password",
+            new_password="new-password-123",
+        )
+        main.verify_auth_otp(reset_payload)
+        with self.assertRaises(HTTPException) as old_password:
+            main.login_user(main.UserLogin(
+                email=registration.email,
+                password=registration.password,
+            ))
+        self.assertEqual(old_password.exception.status_code, 401)
+        self.assertTrue(main.login_user(main.UserLogin(
+            email=registration.email,
+            password="new-password-123",
+        ))["email_verified"])
+        with self.assertRaises(HTTPException):
+            main.verify_auth_otp(reset_payload)
 
     def test_verification_documents_are_private_and_admin_reviewable(self):
         listing = self.create_listing()

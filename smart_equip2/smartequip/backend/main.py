@@ -2262,7 +2262,80 @@ def _twilio_credentials() -> Optional[tuple[str, str]]:
     return None
 
 
-def _send_email_notification(recipient: str, title: str, message: str) -> tuple[bool, str]:
+def _build_otp_email(otp: str, purpose: Literal["verify_email", "reset_password"]) -> tuple[str, str, str]:
+    if purpose == "verify_email":
+        subject = "SmartEquip email verification code"
+        heading = "Verify your email"
+        action = "verify your email address"
+    else:
+        subject = "SmartEquip password reset code"
+        heading = "Reset your password"
+        action = "reset your SmartEquip password"
+
+    plain_message = (
+        f"{heading}\n\n"
+        f"Your SmartEquip verification code is {otp}.\n"
+        "This code expires in 10 minutes.\n\n"
+        "If you did not request this code, you can ignore this email. "
+        "Never share your OTP with anyone."
+    )
+    html_message = f"""\
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{heading} | SmartEquip</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f1f5f2;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f2;padding:32px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="560" cellspacing="0" cellpadding="0" style="width:100%;max-width:560px;background-color:#ffffff;border-radius:12px;overflow:hidden;">
+            <tr>
+              <td style="padding:24px 32px;background-color:#14532d;color:#ffffff;font-size:20px;font-weight:bold;">
+                SmartEquip <span aria-hidden="true">🌾</span>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:32px;">
+                <h1 style="margin:0 0 16px;font-size:24px;line-height:1.3;color:#14532d;">{heading}</h1>
+                <p style="margin:0 0 24px;font-size:16px;line-height:1.6;">
+                  Use this one-time code to {action}.
+                </p>
+                <div style="padding:18px 12px;border:1px solid #d1fae5;border-radius:8px;background-color:#f0fdf4;text-align:center;">
+                  <span style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#166534;">{otp}</span>
+                </div>
+                <p style="margin:20px 0 0;font-size:15px;line-height:1.6;">
+                  This code expires in <strong>10 minutes</strong>.
+                </p>
+                <p style="margin:20px 0 0;font-size:14px;line-height:1.6;color:#4b5563;">
+                  If you did not request this code, you can safely ignore this email.
+                  Never share your OTP with anyone.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 32px;background-color:#f9fafb;font-size:12px;line-height:1.5;color:#6b7280;">
+                SmartEquip · Bellary Agricultural Equipment Platform
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
+"""
+    return subject, plain_message, html_message
+
+
+def _send_email_notification(
+    recipient: str,
+    title: str,
+    message: str,
+    html_message: Optional[str] = None,
+) -> tuple[bool, str]:
     host = os.environ.get("SMTP_HOST", "").strip()
     sender = os.environ.get("SMTP_FROM", os.environ.get("SMTP_USERNAME", "")).strip()
     if not host or not sender:
@@ -2274,6 +2347,8 @@ def _send_email_notification(recipient: str, title: str, message: str) -> tuple[
     email["From"] = sender
     email["To"] = recipient
     email.set_content(message)
+    if html_message:
+        email.add_alternative(html_message, subtype="html")
     try:
         if os.environ.get("SMTP_USE_SSL", "").lower() == "true" or port == 465:
             with smtplib.SMTP_SSL(host, port, timeout=10, context=ssl.create_default_context()) as server:
@@ -4449,12 +4524,12 @@ def request_auth_otp(payload: OTPRequest):
         or bool(os.getenv("SMTP_HOST", "").strip() and smtp_sender)
     )
     if should_send_email:
-        subject = "SmartEquip email verification code" if payload.purpose == "verify_email" else "SmartEquip password reset code"
+        subject, plain_message, html_message = _build_otp_email(otp, payload.purpose)
         sent, error = _send_email_notification(
             payload.email.strip(),
             subject,
-            f"Your SmartEquip verification code is {otp}. It expires in 10 minutes. "
-            "If you did not request this code, you can ignore this email.",
+            plain_message,
+            html_message,
         )
         if not sent:
             logger.error("Could not send %s OTP email: %s", payload.purpose, error)
