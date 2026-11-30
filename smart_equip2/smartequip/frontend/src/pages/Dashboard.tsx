@@ -35,11 +35,13 @@ import {
   uploadMachineryImage,
   getEquipmentAvailability,
   updateEquipmentAvailability,
-  updateBookingWorkflow
+  updateBookingWorkflow,
+  getCategories
 } from '../api';
 import { BookingWorkflowAction, EnquiryResponse, Equipment, EquipmentAvailability } from '../types';
 import EquipmentCard from '../components/EquipmentCard';
 import OwnerMarketplace from '../components/OwnerMarketplace';
+import ComplaintSubmission from '../components/ComplaintSubmission';
 import { CATEGORIES, CATEGORY_SUBTYPES, getDefaultEquipmentImage, VILLAGES } from '../data/equipment';
 
 const toDateInputValue = (value: Date) => [
@@ -58,6 +60,9 @@ export const Dashboard: React.FC = () => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newEquipName, setNewEquipName] = useState('');
   const [newEquipCategory, setNewEquipCategory] = useState('Tractor');
+  const [availableCategories, setAvailableCategories] = useState(
+    CATEGORIES.filter((category) => category !== 'All')
+  );
   const [newEquipSubtype, setNewEquipSubtype] = useState('4WD Heavy Plowing (4x4)');
   const [newEquipDesc, setNewEquipDesc] = useState('');
   const [newEquipVillage, setNewEquipVillage] = useState(user?.village || 'Siruguppa');
@@ -168,6 +173,17 @@ export const Dashboard: React.FC = () => {
   }, [user]);
 
   useEffect(() => {
+    getCategories()
+      .then((categories) => {
+        if (categories.length) {
+          setAvailableCategories(categories);
+          setNewEquipCategory((current) => categories.includes(current) ? current : categories[0]);
+        }
+      })
+      .catch((error: unknown) => console.error('Could not load active equipment categories:', error));
+  }, []);
+
+  useEffect(() => {
     if (user?.role !== 'lender' || availabilityEquipmentId !== null) return;
     const ownedEquipment = myEquipment.find((equipment) => equipment.owner_id === user.id);
     if (ownedEquipment) loadEquipmentAvailability(ownedEquipment.id);
@@ -178,6 +194,8 @@ export const Dashboard: React.FC = () => {
     const subtypes = CATEGORY_SUBTYPES[newEquipCategory];
     if (subtypes && subtypes.length > 1) {
       setNewEquipSubtype(subtypes[1]); // pick first real subtype
+    } else if (!subtypes) {
+      setNewEquipSubtype('Standard Model');
     }
   }, [newEquipCategory]);
 
@@ -423,6 +441,11 @@ export const Dashboard: React.FC = () => {
                   {isRenter ? '👨‍🌾 Farmer / Renter (ರೈತರು)' : isLender ? '🚜 Equipment Owner / Lender (ಯಂತ್ರ ಮಾಲೀಕರು)' : 'Administrator'}
                 </span>
                 <span className="village-tag">📍 {user.village} Hub, Bellary</span>
+                {(isRenter || isLender) && user.account_verification_status && (
+                  <span className={`admin-status admin-status-${user.account_verification_status}`}>
+                    Account {user.account_verification_status}
+                  </span>
+                )}
               </div>
               <h1 className="dashboard-greeting">
                 {user.name} {user.name_kannada ? `(${user.name_kannada})` : ''}
@@ -459,6 +482,7 @@ export const Dashboard: React.FC = () => {
             <span>{workflowError}</span>
           </div>
         )}
+        {(isRenter || isLender) && <ComplaintSubmission />}
 
         {/* ========================================================
             1. RENTER (Farmer) DASHBOARD VIEW
@@ -919,7 +943,14 @@ export const Dashboard: React.FC = () => {
 
               <div className="equipment-grid">
                 {myEquipment.map((eq) => (
-                  <EquipmentCard key={eq.id} equipment={eq} />
+                  <div className="owner-listing-card" key={eq.id}>
+                    <span className={`admin-status admin-status-${eq.approval_status || 'approved'}`}>
+                      {(eq.approval_status || 'approved').replace(/_/g, ' ')}
+                    </span>
+                    {eq.approval_status === 'pending' && <small>Waiting for administrator approval before appearing publicly.</small>}
+                    {eq.approval_status === 'rejected' && <small>{eq.approval_note || 'Update this listing and submit it for review again.'}</small>}
+                    <EquipmentCard equipment={eq} />
+                  </div>
                 ))}
               </div>
 
@@ -1300,7 +1331,7 @@ export const Dashboard: React.FC = () => {
                     onChange={(e) => setNewEquipCategory(e.target.value)}
                     className="form-control"
                   >
-                    {CATEGORIES.filter((c) => c !== 'All').map((cat) => (
+                    {availableCategories.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>

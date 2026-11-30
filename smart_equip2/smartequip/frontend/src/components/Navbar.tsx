@@ -59,12 +59,21 @@ export const Navbar: React.FC = () => {
               </Link>
             )}
 
+            {user?.role === 'admin' && (
+              <Link
+                to="/admin"
+                className={`nav-link ${location.pathname === '/admin' ? 'active' : ''}`}
+              >
+                Administration
+              </Link>
+            )}
+
             {user && (
               <Link
                 to="/dashboard"
                 className={`nav-link ${location.pathname === '/dashboard' ? 'active' : ''}`}
               >
-                {user.role === 'renter' ? '👨‍🌾 My Bookings' : '🚜 Lender Hub'}
+                {user.role === 'renter' ? '👨‍🌾 My Bookings' : user.role === 'lender' ? '🚜 Lender Hub' : 'Account'}
               </Link>
             )}
 
@@ -131,6 +140,7 @@ export const Navbar: React.FC = () => {
             {user?.role === 'frontdesk' && (
               <Link to="/frontdesk" className="mobile-nav-link">🏢 Front Desk Operations</Link>
             )}
+            {user?.role === 'admin' && <Link to="/admin" className="mobile-nav-link">Administration</Link>}
             {user && (
               <Link to="/dashboard" className="mobile-nav-link">
                 {user.role === 'renter' ? '👨‍🌾 My Bookings' : '🚜 Lender Machinery Hub'}

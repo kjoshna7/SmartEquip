@@ -55,6 +55,7 @@ The application uses a **React + TypeScript + Vite** frontend, a **Python FastAP
 - **Availability Calendar**: Equipment owners can mark date ranges booked or available from their dashboard; rental requests cannot overlap booked dates or active rental requests.
 - **Booking Workflow**: Owners can accept or decline requests, or propose alternative rental dates. Farmers can confirm or decline proposals, and cancel requests before dispatch. Booking status changes are timestamped and recorded in an update history.
 - **Equipment Owner Marketplace**: Owners can submit Aadhaar, PAN, or farm-registration proof for administrator review; public listings show the actual verification status; owners can create, edit, pause, and remove listings; upload multiple public listing photos and private inspection documents; set date-based rental prices; track booking performance and ratings; maintain service histories; and manually record received payments for completed bookings.
+- **Administration Console**: Provisioned administrators can verify farmer/owner accounts, block or reactivate users, review owner documents and listing submissions, manage complaints and booking disputes, maintain equipment categories, and view reported revenue, rental summaries, and village-wise demand.
 - **Live Backend Status Indicator**: Header pill displays connection status with FastAPI (`API Connected` / `Local Mode`).
 
 ### Backend (Python FastAPI)
@@ -64,10 +65,13 @@ The application uses a **React + TypeScript + Vite** frontend, a **Python FastAP
 - **Input Validation**: Strict request validation using Pydantic schemas.
 - **Automatic Swagger UI Docs**: Interactive API documentation available at `http://127.0.0.1:8000/docs`.
 - **Owner Operations**: Authenticated owner APIs manage listing lifecycle, private verification submissions, seasonal rates, inspection records, and maintenance history. Administrator-only endpoints review owner submissions.
+- **Administrative Controls**: New and edited listings remain hidden until approval. Administrator endpoints manage account and listing verification, account access, complaints, disputes, categories, operational summaries, and date-filtered reports.
 
 Verification files are stored separately from public listing uploads and are served only through authenticated owner/administrator endpoints. The app does not collect Aadhaar or PAN numbers as text. Payment entries are manually entered by owners and are not confirmed by a payment provider. This local-development workflow is not a substitute for a production identity-verification provider or a production data-retention/security policy.
 
 To create an administrator for a local database, run `python provision_admin.py` from the `backend` directory. The command creates a new administrator using a password entered in the terminal; there is no seeded administrator account or administrator demo login. Administrators sign in through the standard email/password form. Demo login is disabled unless `APP_ENV` is explicitly set to `development` or `test`; production startup also deactivates legacy accounts that still use the known demo credentials.
+
+After signing in with a provisioned administrator account, open `/admin` to review accounts and owner documents, approve listings, manage complaints and disputes, update categories, and view reports. Newly created or edited listings stay out of public search until approved. Owner-entered payment records are reported as reported revenue and are not independently verified.
 
 ---
 
@@ -211,6 +215,14 @@ Open the URL shown in your terminal (typically `http://localhost:5173` or `http:
 | `GET` / `POST` | `/api/owner/verification` | Retrieves or submits owner verification status and proof |
 | `GET` | `/api/admin/owner-verifications` | Lists pending verification submissions for administrators |
 | `POST` | `/api/admin/owner-verifications/{id}/review` | Approves or rejects an owner verification submission |
+| `GET` / `PATCH` | `/api/admin/users` and `/api/admin/users/{id}/verification` | Lists accounts and records farmer/owner verification decisions |
+| `PATCH` | `/api/admin/users/{id}/status` | Blocks or reactivates an account |
+| `GET` / `PATCH` | `/api/admin/listings` and `/api/admin/listings/{id}/review` | Reviews and approves or rejects equipment listings |
+| `POST` | `/api/complaints` | Submits a complaint for an authenticated account |
+| `GET` / `PATCH` | `/api/admin/complaints` and `/api/admin/complaints/{id}` | Reviews and resolves complaints |
+| `GET` / `POST` / `PATCH` | `/api/admin/disputes` and `/api/admin/disputes/{id}` | Opens and manages booking disputes |
+| `GET` / `POST` / `PATCH` | `/api/admin/categories` and `/api/admin/categories/{id}/status` | Adds, deactivates, or reactivates equipment categories |
+| `GET` | `/api/admin/reports` and `/api/admin/analytics/villages` | Retrieves revenue/rental summaries and village demand |
 | `GET` | `/api/owner/insights` | Retrieves listing, booking, estimated completed value, recorded payments, and rating statistics |
 | `GET` / `POST` | `/api/owner/payments` | Lists owner-entered payment records and records payments against completed bookings |
 | `DELETE` | `/api/owner/payments/{payment_id}` | Removes an owner’s payment record |

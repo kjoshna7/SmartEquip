@@ -9,6 +9,7 @@ import FrontDesk from './pages/FrontDesk';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
+import AdminDashboard from './pages/AdminDashboard';
 import AgriCopilot from './components/AgriCopilot';
 import { AuthProvider, useAuth } from './context/AuthContext';
 
@@ -47,6 +48,7 @@ export const App: React.FC = () => {
               <Route path="/equipment" element={<EquipmentPage />} />
               <Route path="/equipment/:id" element={<EquipmentDetails />} />
               <Route path="/frontdesk" element={<FrontDeskRoute />} />
+              <Route path="/admin" element={<AdminDashboard />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Signup />} />

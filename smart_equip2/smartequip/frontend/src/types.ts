@@ -23,6 +23,8 @@ export interface Equipment {
   created_at?: string;
   is_active?: boolean;
   is_deleted?: boolean;
+  approval_status?: 'pending' | 'approved' | 'rejected';
+  approval_note?: string | null;
   photos?: string[];
   owner_verification_status?: OwnerVerification['status'];
 }
@@ -42,6 +44,7 @@ export interface User {
   phone: string;
   is_active?: boolean;
   email_verified?: boolean;
+  account_verification_status?: 'pending' | 'verified' | 'rejected';
   access_token?: string;
   refresh_token?: string;
 }
@@ -255,4 +258,111 @@ export interface OwnerPaymentBooking {
 export interface OwnerPaymentsData {
   payments: OwnerPayment[];
   eligible_bookings: OwnerPaymentBooking[];
+}
+
+export interface AdminOverview {
+  pending_accounts: number;
+  pending_owner_documents: number;
+  pending_listings: number;
+  open_complaints: number;
+  open_disputes: number;
+  active_categories: number;
+  total_users: number;
+  active_listings: number;
+}
+
+export interface AdminUser {
+  id: number;
+  name: string;
+  email: string;
+  role: User['role'];
+  village: string;
+  phone: string;
+  is_active: boolean;
+  email_verified: boolean;
+  account_verification_status: 'pending' | 'verified' | 'rejected';
+  account_verification_note?: string | null;
+  created_at: string;
+  owner_document_status?: OwnerVerification['status'] | null;
+  document_type?: OwnerDocumentType | null;
+}
+
+export interface AdminListing {
+  id: number;
+  name: string;
+  category: string;
+  village: string;
+  rental_price_per_day: number;
+  purchase_price: number;
+  approval_status: 'pending' | 'approved' | 'rejected';
+  approval_note?: string | null;
+  is_active: number;
+  created_at: string;
+  owner_id?: number | null;
+  owner_name?: string | null;
+  owner_email?: string | null;
+  account_verification_status?: string | null;
+}
+
+export interface AdminComplaint {
+  id: number;
+  subject: string;
+  description: string;
+  equipment_id?: number | null;
+  enquiry_id?: number | null;
+  status: 'open' | 'under_review' | 'resolved' | 'dismissed';
+  resolution_note?: string | null;
+  created_at: string;
+  updated_at: string;
+  reporter_id?: number | null;
+  reporter_name?: string | null;
+  reporter_email?: string | null;
+  equipment_name?: string | null;
+}
+
+export interface AdminDispute {
+  id: number;
+  enquiry_id: number;
+  summary: string;
+  status: 'open' | 'under_review' | 'resolved' | 'closed';
+  resolution_note?: string | null;
+  created_at: string;
+  updated_at: string;
+  opened_by_name?: string | null;
+  customer_name: string;
+  customer_phone: string;
+  village?: string | null;
+  booking_status: string;
+  equipment_name: string;
+  owner_name?: string | null;
+}
+
+export interface AdminCategory {
+  id: number;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+  listing_count: number;
+}
+
+export interface AdminVillageDemand {
+  village: string;
+  requests: number;
+  rental_requests: number;
+  completed_requests: number;
+  estimated_demand: number;
+}
+
+export interface AdminReport {
+  start_date?: string | null;
+  end_date?: string | null;
+  reported_revenue: number;
+  payment_records: number;
+  booking_summary: Array<{
+    request_type: string;
+    request_count: number;
+    completed_count: number;
+    estimated_value: number;
+  }>;
+  village_demand: AdminVillageDemand[];
 }

@@ -1,4 +1,4 @@
-import { BookingWorkflowAction, Equipment, EquipmentAvailability, EnquiryCreate, EnquiryResponse, User, UserRegister, CopilotResponse, FrontdeskStats, Review, ReviewCreate, AgriWeather, VillageDistanceResult, OwnerDocumentType, OwnerEquipmentMedia, OwnerInsights, OwnerPaymentsData, OwnerVerification, OwnerVerificationQueueItem, SeasonalRate, MaintenanceRecord } from './types';
+import { AdminCategory, AdminComplaint, AdminDispute, AdminListing, AdminOverview, AdminReport, AdminUser, AdminVillageDemand, BookingWorkflowAction, Equipment, EquipmentAvailability, EnquiryCreate, EnquiryResponse, User, UserRegister, CopilotResponse, FrontdeskStats, Review, ReviewCreate, AgriWeather, VillageDistanceResult, OwnerDocumentType, OwnerEquipmentMedia, OwnerInsights, OwnerPaymentsData, OwnerVerification, OwnerVerificationQueueItem, SeasonalRate, MaintenanceRecord } from './types';
 import { DEMO_EQUIPMENT, VILLAGES } from './data/equipment';
 
 export const API_BASE = "http://127.0.0.1:8000";
@@ -14,6 +14,14 @@ export function getAuthHeaders(extra: Record<string, string> = {}): Record<strin
     }
   }
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+async function adminRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(getAuthHeaders());
+  new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (!response.ok) return throwOwnerApiError(response, 'The administration request failed.');
+  return response.json();
 }
 
 /**
@@ -124,6 +132,12 @@ export async function getVillages(): Promise<string[]> {
     console.warn('Using local villages list', e);
   }
   return VILLAGES;
+}
+
+export async function getCategories(): Promise<string[]> {
+  const response = await fetch(`${API_BASE}/api/categories`);
+  if (!response.ok) return throwOwnerApiError(response, 'Could not load equipment categories.');
+  return response.json();
 }
 
 /**
@@ -715,4 +729,135 @@ export async function deleteOwnerPayment(paymentId: number): Promise<void> {
     headers: getAuthHeaders()
   });
   if (!response.ok) return throwOwnerApiError(response, 'Could not delete this payment record.');
+}
+
+export async function getAdminOverview(): Promise<AdminOverview> {
+  return adminRequest('/api/admin/overview');
+}
+
+export async function getAdminUsers(): Promise<AdminUser[]> {
+  return adminRequest('/api/admin/users');
+}
+
+export async function setAdminUserActive(userId: number, isActive: boolean): Promise<void> {
+  await adminRequest(`/api/admin/users/${userId}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ is_active: isActive })
+  });
+}
+
+export async function setAdminAccountVerification(
+  userId: number,
+  verificationStatus: 'pending' | 'verified' | 'rejected',
+  note?: string
+): Promise<void> {
+  await adminRequest(`/api/admin/users/${userId}/verification`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: verificationStatus, note })
+  });
+}
+
+export async function getAdminListings(): Promise<AdminListing[]> {
+  return adminRequest('/api/admin/listings');
+}
+
+export async function reviewAdminListing(
+  listingId: number,
+  reviewStatus: 'approved' | 'rejected',
+  note?: string
+): Promise<void> {
+  await adminRequest(`/api/admin/listings/${listingId}/review`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: reviewStatus, note })
+  });
+}
+
+export async function getAdminComplaints(): Promise<AdminComplaint[]> {
+  return adminRequest('/api/admin/complaints');
+}
+
+export async function createComplaint(data: {
+  subject: string;
+  description: string;
+  equipment_id?: number;
+  enquiry_id?: number;
+}): Promise<{ id: number; status: string }> {
+  return adminRequest('/api/complaints', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+}
+
+export async function updateAdminComplaint(
+  complaintId: number,
+  complaintStatus: AdminComplaint['status'],
+  resolutionNote?: string
+): Promise<void> {
+  await adminRequest(`/api/admin/complaints/${complaintId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: complaintStatus, resolution_note: resolutionNote })
+  });
+}
+
+export async function getAdminDisputes(): Promise<AdminDispute[]> {
+  return adminRequest('/api/admin/disputes');
+}
+
+export async function createAdminDispute(data: {
+  enquiry_id: number;
+  summary: string;
+}): Promise<{ id: number; status: string }> {
+  return adminRequest('/api/admin/disputes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+}
+
+export async function updateAdminDispute(
+  disputeId: number,
+  disputeStatus: AdminDispute['status'],
+  resolutionNote?: string
+): Promise<void> {
+  await adminRequest(`/api/admin/disputes/${disputeId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: disputeStatus, resolution_note: resolutionNote })
+  });
+}
+
+export async function getAdminCategories(): Promise<AdminCategory[]> {
+  return adminRequest('/api/admin/categories');
+}
+
+export async function createAdminCategory(name: string): Promise<void> {
+  await adminRequest('/api/admin/categories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name })
+  });
+}
+
+export async function setAdminCategoryActive(categoryId: number, isActive: boolean): Promise<void> {
+  await adminRequest(`/api/admin/categories/${categoryId}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ is_active: isActive })
+  });
+}
+
+export async function getAdminVillageAnalytics(): Promise<AdminVillageDemand[]> {
+  return adminRequest('/api/admin/analytics/villages');
+}
+
+export async function getAdminReports(startDate?: string, endDate?: string): Promise<AdminReport> {
+  const query = new URLSearchParams();
+  if (startDate) query.set('start_date', startDate);
+  if (endDate) query.set('end_date', endDate);
+  return adminRequest(`/api/admin/reports${query.size ? `?${query.toString()}` : ''}`);
 }

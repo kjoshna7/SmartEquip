@@ -189,6 +189,10 @@ def init_db():
         phone TEXT NOT NULL,
         is_active INTEGER NOT NULL DEFAULT 1,
         email_verified INTEGER NOT NULL DEFAULT 0,
+        account_verification_status TEXT NOT NULL DEFAULT 'pending',
+        account_verification_note TEXT,
+        account_verification_reviewed_at TIMESTAMP,
+        account_verification_reviewed_by INTEGER,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """)
@@ -199,6 +203,17 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
     if "email_verified" not in user_columns:
         cursor.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+    if "account_verification_status" not in user_columns:
+        cursor.execute(
+            "ALTER TABLE users ADD COLUMN account_verification_status TEXT NOT NULL DEFAULT 'verified'"
+        )
+    for column, definition in (
+        ("account_verification_note", "TEXT"),
+        ("account_verification_reviewed_at", "TIMESTAMP"),
+        ("account_verification_reviewed_by", "INTEGER"),
+    ):
+        if column not in user_columns:
+            cursor.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS refresh_tokens (
@@ -246,6 +261,10 @@ def init_db():
         owner_name TEXT,
         owner_phone TEXT,
         owner_id INTEGER,
+        approval_status TEXT NOT NULL DEFAULT 'approved',
+        approval_note TEXT,
+        approval_reviewed_at TIMESTAMP,
+        approval_reviewed_by INTEGER,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (owner_id) REFERENCES users(id)
     );
@@ -350,6 +369,64 @@ def init_db():
         FOREIGN KEY (owner_id) REFERENCES users(id)
     );
     """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS equipment_categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    default_categories = (
+        "Tractor", "Harvester", "Power tiller", "Seed drill", "Rotavator",
+        "Sprayer", "Mini tractor", "Water pump",
+    )
+    cursor.executemany(
+        "INSERT OR IGNORE INTO equipment_categories (name) VALUES (?)",
+        [(name,) for name in default_categories],
+    )
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS complaints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reporter_id INTEGER,
+        subject TEXT NOT NULL,
+        description TEXT NOT NULL,
+        equipment_id INTEGER,
+        enquiry_id INTEGER,
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'under_review', 'resolved', 'dismissed')),
+        resolution_note TEXT,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (reporter_id) REFERENCES users(id),
+        FOREIGN KEY (equipment_id) REFERENCES equipment(id),
+        FOREIGN KEY (enquiry_id) REFERENCES enquiries(id),
+        FOREIGN KEY (updated_by) REFERENCES users(id)
+    );
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS disputes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        enquiry_id INTEGER NOT NULL,
+        opened_by INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'under_review', 'resolved', 'closed')),
+        resolution_note TEXT,
+        updated_by INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (enquiry_id) REFERENCES enquiries(id),
+        FOREIGN KEY (opened_by) REFERENCES users(id),
+        FOREIGN KEY (updated_by) REFERENCES users(id)
+    );
+    """)
+    cursor.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_disputes_one_active_per_booking
+    ON disputes(enquiry_id)
+    WHERE status IN ('open', 'under_review')
+    """)
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS equipment_availability (
@@ -441,6 +518,15 @@ def init_db():
         if column not in equipment_cols:
             cursor.execute(f"ALTER TABLE equipment ADD COLUMN {column} {definition}")
     equipment_cols = {c["name"] for c in cursor.execute("PRAGMA table_info(equipment)").fetchall()}
+    for column, definition in (
+        ("approval_status", "TEXT NOT NULL DEFAULT 'approved'"),
+        ("approval_note", "TEXT"),
+        ("approval_reviewed_at", "TIMESTAMP"),
+        ("approval_reviewed_by", "INTEGER"),
+    ):
+        if column not in equipment_cols:
+            cursor.execute(f"ALTER TABLE equipment ADD COLUMN {column} {definition}")
+    equipment_cols = {c["name"] for c in cursor.execute("PRAGMA table_info(equipment)").fetchall()}
     if "distance_from_bellary" not in equipment_cols:
         if "distance_from_bellari" in equipment_cols:
             cursor.execute("ALTER TABLE equipment RENAME COLUMN distance_from_bellari TO distance_from_bellary")
@@ -486,8 +572,10 @@ def init_db():
             for name, name_kn, email, password, role, village, phone in demo_users
         ]
         cursor.executemany("""
-        INSERT INTO users (name, name_kannada, email, password, role, village, phone)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (
+            name, name_kannada, email, password, role, village, phone,
+            account_verification_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'verified')
         """, hashed_demo_users)
         conn.commit()
 
@@ -1416,6 +1504,19 @@ def init_db():
         conn.commit()
         print(f"Seeded {len(demo_equipment)} Bellary agricultural machinery listings across all equipment categories with distinct subtypes.")
 
+    cursor.execute("SELECT DISTINCT category FROM equipment WHERE TRIM(category) != ''")
+    existing_categories = [row["category"].strip() for row in cursor.fetchall()]
+    default_categories = (
+        "Tractor", "Harvester", "Power tiller", "Seed drill", "Rotavator",
+        "Sprayer", "Mini tractor", "Water pump",
+    )
+    for category_name in dict.fromkeys((*default_categories, *existing_categories)):
+        cursor.execute(
+            "INSERT OR IGNORE INTO equipment_categories (name) VALUES (?)",
+            (category_name,),
+        )
+
+    conn.commit()
     conn.close()
 
 
@@ -1526,6 +1627,46 @@ class AccountStatusUpdate(BaseModel):
     is_active: bool
 
 
+class AccountVerificationUpdate(BaseModel):
+    status: Literal["pending", "verified", "rejected"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class ListingReviewUpdate(BaseModel):
+    status: Literal["approved", "rejected"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class ComplaintCreate(BaseModel):
+    subject: str = Field(..., min_length=3, max_length=160)
+    description: str = Field(..., min_length=10, max_length=4000)
+    equipment_id: Optional[int] = Field(default=None, gt=0)
+    enquiry_id: Optional[int] = Field(default=None, gt=0)
+
+
+class ComplaintUpdate(BaseModel):
+    status: Literal["open", "under_review", "resolved", "dismissed"]
+    resolution_note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class DisputeCreate(BaseModel):
+    enquiry_id: int = Field(..., gt=0)
+    summary: str = Field(..., min_length=10, max_length=4000)
+
+
+class DisputeUpdate(BaseModel):
+    status: Literal["open", "under_review", "resolved", "closed"]
+    resolution_note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class EquipmentCategoryCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+
+
+class EquipmentCategoryStatusUpdate(BaseModel):
+    is_active: bool
+
+
 class UserResponse(BaseModel):
     id: int
     name: str
@@ -1536,6 +1677,7 @@ class UserResponse(BaseModel):
     phone: str
     is_active: Optional[bool] = True
     email_verified: Optional[bool] = False
+    account_verification_status: Optional[str] = "pending"
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
 
@@ -1581,6 +1723,8 @@ class EquipmentResponse(BaseModel):
     created_at: Optional[str] = None
     is_active: Optional[bool] = True
     is_deleted: Optional[bool] = False
+    approval_status: Literal["pending", "approved", "rejected"] = "approved"
+    approval_note: Optional[str] = None
     photos: List[str] = Field(default_factory=list)
     owner_verification_status: Literal["not_submitted", "pending", "approved", "rejected"] = "not_submitted"
 
@@ -1869,7 +2013,7 @@ def get_all_subtypes():
     """Returns mapping of all equipment categories to their distinct subtypes."""
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT category, equipment_subtype FROM equipment WHERE equipment_subtype IS NOT NULL AND is_active = 1 AND is_deleted = 0 ORDER BY category, equipment_subtype")
+    cursor.execute("SELECT DISTINCT category, equipment_subtype FROM equipment WHERE equipment_subtype IS NOT NULL AND is_active = 1 AND is_deleted = 0 AND approval_status = 'approved' ORDER BY category, equipment_subtype")
     rows = cursor.fetchall()
     conn.close()
 
@@ -1888,7 +2032,7 @@ def get_all_subtypes():
 def get_villages():
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT village FROM equipment WHERE is_active = 1 AND is_deleted = 0 ORDER BY village ASC")
+    cursor.execute("SELECT DISTINCT village FROM equipment WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved' ORDER BY village ASC")
     rows = cursor.fetchall()
     conn.close()
     return [row["village"] for row in rows]
@@ -1898,10 +2042,10 @@ def get_villages():
 def get_categories():
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT category FROM equipment WHERE is_active = 1 AND is_deleted = 0 ORDER BY category ASC")
+    cursor.execute("SELECT name FROM equipment_categories WHERE is_active = 1 ORDER BY name COLLATE NOCASE ASC")
     rows = cursor.fetchall()
     conn.close()
-    return [row["category"] for row in rows]
+    return [row["name"] for row in rows]
 
 
 @app.get("/api/equipment", response_model=List[EquipmentResponse])
@@ -1927,7 +2071,7 @@ def get_equipment(
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    query = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
+    query = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'"
     params = []
 
     if category and category.strip() and category.lower() != "all":
@@ -1974,7 +2118,7 @@ def get_equipment_detail(equipment_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT * FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0",
+        "SELECT * FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'",
         (equipment_id,),
     )
     row = cursor.fetchone()
@@ -1990,7 +2134,7 @@ def get_equipment_detail(equipment_id: int):
 def get_public_seasonal_rates(equipment_id: int):
     conn = get_db_connection()
     listing = conn.execute(
-        "SELECT id FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0",
+        "SELECT id FROM equipment WHERE id = ? AND is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'",
         (equipment_id,),
     ).fetchone()
     if not listing:
@@ -2230,6 +2374,7 @@ def _deliver_notification(
                 error
             )
     conn.commit()
+
     conn.close()
 
 
@@ -2330,7 +2475,11 @@ def _notify_booking_parties(
 def get_equipment_availability(equipment_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM equipment WHERE id = ?", (equipment_id,))
+    cursor.execute(
+        """SELECT id FROM equipment
+        WHERE id = ? AND is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'""",
+        (equipment_id,),
+    )
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Equipment not found.")
@@ -2421,7 +2570,7 @@ def get_similar_equipment(equipment_id: int):
 
     category = item["category"]
     cursor.execute(
-        "SELECT * FROM equipment WHERE category = ? AND id != ? AND is_active = 1 AND is_deleted = 0 ORDER BY units_available DESC LIMIT 6",
+        "SELECT * FROM equipment WHERE category = ? AND id != ? AND is_active = 1 AND is_deleted = 0 AND approval_status = 'approved' ORDER BY units_available DESC LIMIT 6",
         (category, equipment_id)
     )
     rows = cursor.fetchall()
@@ -2491,6 +2640,13 @@ def submit_owner_verification(
             VALUES (?, ?, ?, ?)""",
             (actor["id"], payload.document_type, stored_file, mime_type),
         )
+    conn.execute(
+        """UPDATE users
+        SET account_verification_status = 'pending', account_verification_note = NULL,
+            account_verification_reviewed_at = NULL, account_verification_reviewed_by = NULL
+        WHERE id = ?""",
+        (actor["id"],),
+    )
     conn.commit()
     conn.close()
     if previous:
@@ -2525,7 +2681,7 @@ def review_owner_verification(
         raise HTTPException(status_code=403, detail="Administrator access required.")
     conn = get_db_connection()
     verification = conn.execute(
-        "SELECT id FROM owner_verifications WHERE id = ?",
+        "SELECT id, owner_id FROM owner_verifications WHERE id = ?",
         (verification_id,),
     ).fetchone()
     if not verification:
@@ -2536,6 +2692,19 @@ def review_owner_verification(
         SET status = ?, reviewed_at = CURRENT_TIMESTAMP, reviewed_by = ?, review_note = ?
         WHERE id = ?""",
         (payload.status, actor["id"], payload.note.strip() if payload.note else None, verification_id),
+    )
+    conn.execute(
+        """UPDATE users
+        SET account_verification_status = ?, account_verification_note = ?,
+            account_verification_reviewed_at = CURRENT_TIMESTAMP,
+            account_verification_reviewed_by = ?
+        WHERE id = ?""",
+        (
+            "verified" if payload.status == "approved" else "rejected",
+            payload.note.strip() if payload.note else None,
+            actor["id"],
+            verification["owner_id"],
+        ),
     )
     conn.commit()
     conn.close()
@@ -2593,6 +2762,8 @@ def update_owner_equipment(
         updates["distance_from_bellary"] = "Bellary Region"
     updates["owner_name"] = actor["name"]
     updates["owner_phone"] = actor["phone"]
+    if "category" in updates:
+        updates["category"] = updates["category"].strip()
     allowed_columns = {
         "name", "category", "equipment_subtype", "description", "village",
         "rental_price_per_day", "purchase_price", "units_available",
@@ -2603,9 +2774,18 @@ def update_owner_equipment(
         raise HTTPException(status_code=400, detail="Unsupported listing fields.")
     conn = get_db_connection()
     _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    if "category" in updates:
+        category = conn.execute(
+            "SELECT 1 FROM equipment_categories WHERE LOWER(name) = LOWER(?) AND is_active = 1",
+            (updates["category"].strip(),),
+        ).fetchone()
+        if not category:
+            conn.close()
+            raise HTTPException(status_code=400, detail="Choose an active equipment category.")
     assignments = ", ".join(f"{column} = ?" for column in updates)
     conn.execute(
-        f"UPDATE equipment SET {assignments} WHERE id = ? AND owner_id = ?",
+        f"UPDATE equipment SET {assignments}, approval_status = 'pending', approval_note = NULL, "
+        "approval_reviewed_at = NULL, approval_reviewed_by = NULL WHERE id = ? AND owner_id = ?",
         (*updates.values(), equipment_id, actor["id"]),
     )
     conn.commit()
@@ -2623,7 +2803,10 @@ def set_owner_equipment_status(
     if actor["role"] != "lender":
         raise HTTPException(status_code=403, detail="Equipment owner access required.")
     conn = get_db_connection()
-    _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    owned_listing = _get_owned_equipment(conn.cursor(), equipment_id, actor["id"])
+    if payload.is_active and owned_listing["approval_status"] != "approved":
+        conn.close()
+        raise HTTPException(status_code=409, detail="A listing must be approved before it can be activated.")
     conn.execute(
         "UPDATE equipment SET is_active = ? WHERE id = ? AND owner_id = ?",
         (int(payload.is_active), equipment_id, actor["id"]),
@@ -3008,21 +3191,29 @@ def create_equipment(
         raise HTTPException(status_code=403, detail="Only authenticated equipment owners can create listings.")
     conn = get_db_connection()
     cursor = conn.cursor()
+    category_name = data.category.strip()
+    category = cursor.execute(
+        "SELECT 1 FROM equipment_categories WHERE LOWER(name) = LOWER(?) AND is_active = 1",
+        (category_name,),
+    ).fetchone()
+    if not category:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Choose an active equipment category.")
 
     location = f"{data.village}, Bellary District"
     specs_json = json.dumps(data.specifications or {})
-    final_img = data.image_url or _default_equipment_image(data.category)
+    final_img = data.image_url or _default_equipment_image(category_name)
 
     cursor.execute("""
     INSERT INTO equipment (
         name, category, equipment_subtype, description, specifications, location,
         village, distance_from_bellary, units_available, suitable_crops,
         rental_price_per_day, purchase_price, is_available_for_rent,
-        is_available_for_purchase, image_url, svg_theme, owner_name, owner_phone, owner_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?)
+        is_available_for_purchase, image_url, svg_theme,         owner_name, owner_phone, owner_id, approval_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, 'pending')
     """, (
         data.name,
-        data.category,
+        category_name,
         data.equipment_subtype,
         data.description,
         specs_json,
@@ -3034,7 +3225,7 @@ def create_equipment(
         data.rental_price_per_day,
         data.purchase_price,
         final_img,
-        data.svg_theme or data.category.lower(),
+        data.svg_theme or category_name.lower(),
         actor["name"],
         actor["phone"],
         actor["id"]
@@ -3103,6 +3294,9 @@ def submit_enquiry(
         conn.close()
         raise HTTPException(status_code=404, detail="Equipment not found.")
     if not equip["is_active"] or equip["is_deleted"]:
+        conn.close()
+        raise HTTPException(status_code=404, detail="This equipment listing is not currently available.")
+    if equip["approval_status"] != "approved":
         conn.close()
         raise HTTPException(status_code=404, detail="This equipment listing is not currently available.")
     if enquiry.request_type == "Rental" and not equip["is_available_for_rent"]:
@@ -3526,10 +3720,17 @@ def get_frontdesk_stats():
     conn = get_db_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT COUNT(*) as count, SUM(units_available) as total_units FROM equipment")
+    cursor.execute(
+        """SELECT COUNT(*) as count, SUM(units_available) as total_units
+        FROM equipment
+        WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'"""
+    )
     eq_row = cursor.fetchone()
 
-    cursor.execute("SELECT COUNT(DISTINCT village) as village_count FROM equipment")
+    cursor.execute(
+        """SELECT COUNT(DISTINCT village) as village_count FROM equipment
+        WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'"""
+    )
     vil_row = cursor.fetchone()
 
     cursor.execute("SELECT status, COUNT(*) as count FROM enquiries GROUP BY status")
@@ -3539,6 +3740,7 @@ def get_frontdesk_stats():
     cursor.execute("""
     SELECT village, COUNT(*) as listings, SUM(units_available) as units
     FROM equipment
+    WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'
     GROUP BY village
     ORDER BY units DESC
     """)
@@ -3907,7 +4109,7 @@ def copilot_chat(req: CopilotRequest):
     asks_rental = any(word in msg_lower for word in ("rent", "rental", "hire", "ಬಾಡಿಗೆ"))
     offline_reply = _offline_copilot_reply(user_text, detected_crop, is_kannada_input)
 
-    sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
+    sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'"
     params = []
     if detected_village:
         sql += " AND LOWER(village) = LOWER(?)"
@@ -3928,7 +4130,7 @@ def copilot_chat(req: CopilotRequest):
 
     if not recs and (detected_category or detected_crop):
         # Relax the village filter first, retaining any category/crop the farmer specified.
-        fallback_sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0"
+        fallback_sql = "SELECT * FROM equipment WHERE is_active = 1 AND is_deleted = 0 AND approval_status = 'approved'"
         fallback_params = []
         if detected_village:
             fallback_sql += " AND LOWER(village) = LOWER(?)"
@@ -4099,8 +4301,10 @@ def register_user(payload: UserRegister):
         raise HTTPException(status_code=400, detail="An account with this email already exists.")
 
     cursor.execute("""
-    INSERT INTO users (name, name_kannada, email, password, role, village, phone)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (
+        name, name_kannada, email, password, role, village, phone,
+        account_verification_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
     """, (
         payload.name.strip(),
         payload.name_kannada or payload.name.strip(),
@@ -4259,7 +4463,486 @@ def update_user_account_status(user_id: int, payload: AccountStatusUpdate,
     if not user:
         conn.close()
         raise HTTPException(status_code=404, detail="User not found.")
+    if user_id == actor["id"] and not payload.is_active:
+        conn.close()
+        raise HTTPException(status_code=400, detail="You cannot block your own administrator account.")
+    target = conn.execute("SELECT role, is_active FROM users WHERE id = ?", (user_id,)).fetchone()
+    if target["role"] == "admin" and target["is_active"] and not payload.is_active:
+        active_admins = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1"
+        ).fetchone()[0]
+        if active_admins <= 1:
+            conn.close()
+            raise HTTPException(status_code=409, detail="At least one active administrator must remain.")
     conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if payload.is_active else 0, user_id))
     conn.commit()
     conn.close()
     return {"id": user_id, "is_active": payload.is_active}
+
+
+def _require_admin(actor: dict) -> None:
+    if actor["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+
+
+@app.get("/api/admin/overview")
+def get_admin_overview(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    result = {
+        "pending_accounts": conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role IN ('renter', 'lender') AND account_verification_status = 'pending'"
+        ).fetchone()[0],
+        "pending_owner_documents": conn.execute(
+            "SELECT COUNT(*) FROM owner_verifications WHERE status = 'pending'"
+        ).fetchone()[0],
+        "pending_listings": conn.execute(
+            "SELECT COUNT(*) FROM equipment WHERE approval_status = 'pending' AND is_deleted = 0"
+        ).fetchone()[0],
+        "open_complaints": conn.execute(
+            "SELECT COUNT(*) FROM complaints WHERE status IN ('open', 'under_review')"
+        ).fetchone()[0],
+        "open_disputes": conn.execute(
+            "SELECT COUNT(*) FROM disputes WHERE status IN ('open', 'under_review')"
+        ).fetchone()[0],
+        "active_categories": conn.execute(
+            "SELECT COUNT(*) FROM equipment_categories WHERE is_active = 1"
+        ).fetchone()[0],
+        "total_users": conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role IN ('renter', 'lender')"
+        ).fetchone()[0],
+        "active_listings": conn.execute(
+            "SELECT COUNT(*) FROM equipment WHERE approval_status = 'approved' AND is_active = 1 AND is_deleted = 0"
+        ).fetchone()[0],
+    }
+    conn.close()
+    return result
+
+
+@app.get("/api/admin/users")
+def get_admin_users(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT u.id, u.name, u.email, u.role, u.village, u.phone, u.is_active,
+               u.email_verified, u.account_verification_status, u.account_verification_note,
+               u.created_at, v.status AS owner_document_status, v.document_type
+        FROM users u
+        LEFT JOIN owner_verifications v ON v.owner_id = u.id
+        WHERE u.role IN ('renter', 'lender', 'frontdesk', 'admin')
+        ORDER BY u.created_at DESC, u.id DESC
+    """).fetchall()
+    conn.close()
+    users = [dict(row) for row in rows]
+    for user in users:
+        user["is_active"] = bool(user["is_active"])
+        user["email_verified"] = bool(user["email_verified"])
+    return users
+
+
+@app.patch("/api/admin/users/{user_id}/verification")
+def update_user_verification(
+    user_id: int,
+    payload: AccountVerificationUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    conn = get_db_connection()
+    user = conn.execute(
+        "SELECT id, role FROM users WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    if not user:
+        conn.close()
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user["role"] not in {"renter", "lender"}:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Only farmer and equipment-owner accounts can be verified here.")
+    conn.execute(
+        """UPDATE users
+        SET account_verification_status = ?, account_verification_note = ?,
+            account_verification_reviewed_at = CURRENT_TIMESTAMP,
+            account_verification_reviewed_by = ?
+        WHERE id = ?""",
+        (payload.status, payload.note.strip() if payload.note else None, actor["id"], user_id),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": user_id, "status": payload.status}
+
+
+@app.get("/api/admin/listings")
+def get_admin_listings(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT e.id, e.name, e.category, e.village, e.rental_price_per_day,
+               e.purchase_price, e.approval_status, e.approval_note, e.is_active,
+               e.created_at, u.id AS owner_id, u.name AS owner_name,
+               u.email AS owner_email, u.account_verification_status
+        FROM equipment e
+        LEFT JOIN users u ON u.id = e.owner_id
+        WHERE e.is_deleted = 0
+        ORDER BY CASE e.approval_status WHEN 'pending' THEN 0 ELSE 1 END,
+                 e.created_at DESC, e.id DESC
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.patch("/api/admin/listings/{equipment_id}/review")
+def review_equipment_listing(
+    equipment_id: int,
+    payload: ListingReviewUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    conn = get_db_connection()
+    listing = conn.execute(
+        "SELECT id FROM equipment WHERE id = ? AND is_deleted = 0",
+        (equipment_id,),
+    ).fetchone()
+    if not listing:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Listing not found.")
+    conn.execute(
+        """UPDATE equipment
+        SET approval_status = ?, approval_note = ?, approval_reviewed_at = CURRENT_TIMESTAMP,
+            approval_reviewed_by = ?,
+            is_active = CASE WHEN ? = 'rejected' THEN 0 ELSE is_active END
+        WHERE id = ?""",
+        (
+            payload.status,
+            payload.note.strip() if payload.note else None,
+            actor["id"],
+            payload.status,
+            equipment_id,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return {"id": equipment_id, "status": payload.status}
+
+
+@app.get("/api/admin/categories")
+def get_admin_categories(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute(
+        """SELECT c.id, c.name, c.is_active, c.created_at,
+                  COUNT(e.id) AS listing_count
+           FROM equipment_categories c
+           LEFT JOIN equipment e ON LOWER(e.category) = LOWER(c.name) AND e.is_deleted = 0
+           GROUP BY c.id
+           ORDER BY c.name COLLATE NOCASE"""
+    ).fetchall()
+    conn.close()
+    return [{**dict(row), "is_active": bool(row["is_active"])} for row in rows]
+
+
+@app.post("/api/admin/categories", status_code=status.HTTP_201_CREATED)
+def create_equipment_category(
+    payload: EquipmentCategoryCreate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Category name cannot be blank.")
+    conn = get_db_connection()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO equipment_categories (name) VALUES (?)",
+            (name,),
+        )
+        conn.commit()
+        category_id = cursor.lastrowid
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=409, detail="A category with this name already exists.")
+    conn.close()
+    return {"id": category_id, "name": name, "is_active": True}
+
+
+@app.patch("/api/admin/categories/{category_id}/status")
+def update_equipment_category_status(
+    category_id: int,
+    payload: EquipmentCategoryStatusUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    conn = get_db_connection()
+    cursor = conn.execute(
+        "UPDATE equipment_categories SET is_active = ? WHERE id = ?",
+        (1 if payload.is_active else 0, category_id),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Category not found.")
+    conn.commit()
+    conn.close()
+    return {"id": category_id, "is_active": payload.is_active}
+
+
+@app.post("/api/complaints", status_code=status.HTTP_201_CREATED)
+def create_complaint(
+    payload: ComplaintCreate,
+    actor: dict = Depends(get_current_user),
+):
+    conn = get_db_connection()
+    if payload.equipment_id is not None and not conn.execute(
+        "SELECT 1 FROM equipment WHERE id = ? AND is_deleted = 0",
+        (payload.equipment_id,),
+    ).fetchone():
+        conn.close()
+        raise HTTPException(status_code=404, detail="Related listing not found.")
+    if payload.enquiry_id is not None:
+        enquiry = conn.execute(
+            "SELECT id, user_id, owner_id, equipment_id FROM enquiries WHERE id = ?",
+            (payload.enquiry_id,),
+        ).fetchone()
+        if not enquiry:
+            conn.close()
+            raise HTTPException(status_code=404, detail="Related booking not found.")
+        is_party = actor["id"] in (enquiry["user_id"], enquiry["owner_id"])
+        if actor["role"] not in {"admin", "frontdesk"} and not is_party:
+            conn.close()
+            raise HTTPException(status_code=404, detail="Related booking not found.")
+        if payload.equipment_id is not None and payload.equipment_id != enquiry["equipment_id"]:
+            conn.close()
+            raise HTTPException(status_code=400, detail="The listing does not match the selected booking.")
+    cursor = conn.execute(
+        """INSERT INTO complaints (reporter_id, subject, description, equipment_id, enquiry_id)
+        VALUES (?, ?, ?, ?, ?)""",
+        (actor["id"], payload.subject.strip(), payload.description.strip(),
+         payload.equipment_id, payload.enquiry_id),
+    )
+    conn.commit()
+    complaint_id = cursor.lastrowid
+    conn.close()
+    return {"id": complaint_id, "status": "open"}
+
+
+@app.get("/api/admin/complaints")
+def get_admin_complaints(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT c.id, c.subject, c.description, c.equipment_id, c.enquiry_id,
+               c.status, c.resolution_note, c.created_at, c.updated_at,
+               u.id AS reporter_id, u.name AS reporter_name, u.email AS reporter_email,
+               e.name AS equipment_name
+        FROM complaints c
+        LEFT JOIN users u ON u.id = c.reporter_id
+        LEFT JOIN equipment e ON e.id = c.equipment_id
+        ORDER BY CASE c.status WHEN 'open' THEN 0 WHEN 'under_review' THEN 1 ELSE 2 END,
+                 c.updated_at DESC, c.id DESC
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.patch("/api/admin/complaints/{complaint_id}")
+def update_admin_complaint(
+    complaint_id: int,
+    payload: ComplaintUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    if payload.status == "resolved" and not (payload.resolution_note or "").strip():
+        raise HTTPException(status_code=400, detail="Add a resolution note before resolving a complaint.")
+    conn = get_db_connection()
+    cursor = conn.execute(
+        """UPDATE complaints
+        SET status = ?, resolution_note = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?""",
+        (payload.status, payload.resolution_note.strip() if payload.resolution_note else None,
+         actor["id"], complaint_id),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+    conn.commit()
+    conn.close()
+    return {"id": complaint_id, "status": payload.status}
+
+
+@app.get("/api/admin/disputes")
+def get_admin_disputes(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT d.id, d.enquiry_id, d.summary, d.status, d.resolution_note,
+               d.created_at, d.updated_at, opener.name AS opened_by_name,
+               e.customer_name, e.phone AS customer_phone, e.village,
+               e.status AS booking_status, eq.name AS equipment_name,
+               owner.name AS owner_name
+        FROM disputes d
+        JOIN enquiries e ON e.id = d.enquiry_id
+        JOIN equipment eq ON eq.id = e.equipment_id
+        LEFT JOIN users opener ON opener.id = d.opened_by
+        LEFT JOIN users owner ON owner.id = e.owner_id
+        ORDER BY CASE d.status WHEN 'open' THEN 0 WHEN 'under_review' THEN 1 ELSE 2 END,
+                 d.updated_at DESC, d.id DESC
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/admin/disputes", status_code=status.HTTP_201_CREATED)
+def create_admin_dispute(
+    payload: DisputeCreate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    conn = get_db_connection()
+    enquiry = conn.execute(
+        "SELECT id FROM enquiries WHERE id = ?",
+        (payload.enquiry_id,),
+    ).fetchone()
+    if not enquiry:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Booking not found.")
+    active = conn.execute(
+        "SELECT id FROM disputes WHERE enquiry_id = ? AND status IN ('open', 'under_review')",
+        (payload.enquiry_id,),
+    ).fetchone()
+    if active:
+        conn.close()
+        raise HTTPException(status_code=409, detail="This booking already has an active dispute.")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO disputes (enquiry_id, opened_by, summary) VALUES (?, ?, ?)",
+            (payload.enquiry_id, actor["id"], payload.summary.strip()),
+        )
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=409, detail="This booking already has an active dispute.")
+    conn.commit()
+    dispute_id = cursor.lastrowid
+    conn.close()
+    return {"id": dispute_id, "status": "open"}
+
+
+@app.patch("/api/admin/disputes/{dispute_id}")
+def update_admin_dispute(
+    dispute_id: int,
+    payload: DisputeUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    if payload.status in {"resolved", "closed"} and not (payload.resolution_note or "").strip():
+        raise HTTPException(status_code=400, detail="Add a resolution note before closing a dispute.")
+    conn = get_db_connection()
+    existing = conn.execute(
+        "SELECT enquiry_id FROM disputes WHERE id = ?",
+        (dispute_id,),
+    ).fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Dispute not found.")
+    if payload.status in {"open", "under_review"}:
+        another_active = conn.execute(
+            """SELECT id FROM disputes
+            WHERE enquiry_id = ? AND id != ? AND status IN ('open', 'under_review')""",
+            (existing["enquiry_id"], dispute_id),
+        ).fetchone()
+        if another_active:
+            conn.close()
+            raise HTTPException(status_code=409, detail="This booking already has another active dispute.")
+    cursor = conn.execute(
+        """UPDATE disputes
+        SET status = ?, resolution_note = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?""",
+        (payload.status, payload.resolution_note.strip() if payload.resolution_note else None,
+         actor["id"], dispute_id),
+    )
+    if cursor.rowcount == 0:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Dispute not found.")
+    conn.commit()
+    conn.close()
+    return {"id": dispute_id, "status": payload.status}
+
+
+@app.get("/api/admin/analytics/villages")
+def get_admin_village_analytics(actor: dict = Depends(get_current_user)):
+    _require_admin(actor)
+    conn = get_db_connection()
+    rows = conn.execute("""
+        SELECT COALESCE(NULLIF(TRIM(e.village), ''), eq.village, 'Unknown') AS village,
+               COUNT(*) AS requests,
+               SUM(CASE WHEN e.request_type = 'Rental' THEN 1 ELSE 0 END) AS rental_requests,
+               SUM(CASE WHEN e.status = 'Completed' THEN 1 ELSE 0 END) AS completed_requests,
+               COALESCE(SUM(e.estimated_amount), 0) AS estimated_demand
+        FROM enquiries e
+        JOIN equipment eq ON eq.id = e.equipment_id
+        GROUP BY COALESCE(NULLIF(TRIM(e.village), ''), eq.village, 'Unknown')
+        ORDER BY requests DESC, village COLLATE NOCASE
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.get("/api/admin/reports")
+def get_admin_reports(
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    actor: dict = Depends(get_current_user),
+):
+    _require_admin(actor)
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(status_code=400, detail="Start date must be on or before end date.")
+
+    booking_filters = []
+    payment_filters = []
+    booking_params: List[str] = []
+    payment_params: List[str] = []
+    if start_date:
+        booking_filters.append("date(e.created_at) >= date(?)")
+        payment_filters.append("date(p.paid_at) >= date(?)")
+        booking_params.append(start_date.isoformat())
+        payment_params.append(start_date.isoformat())
+    if end_date:
+        booking_filters.append("date(e.created_at) <= date(?)")
+        payment_filters.append("date(p.paid_at) <= date(?)")
+        booking_params.append(end_date.isoformat())
+        payment_params.append(end_date.isoformat())
+    booking_where = f"WHERE {' AND '.join(booking_filters)}" if booking_filters else ""
+    payment_where = f"WHERE {' AND '.join(payment_filters)}" if payment_filters else ""
+
+    conn = get_db_connection()
+    payment_totals = conn.execute(
+        f"""SELECT COALESCE(SUM(p.amount), 0) AS reported_revenue, COUNT(*) AS payment_count
+            FROM owner_payments p {payment_where}""",
+        payment_params,
+    ).fetchone()
+    booking_rows = conn.execute(
+        f"""SELECT e.request_type, COUNT(*) AS request_count,
+                   SUM(CASE WHEN e.status = 'Completed' THEN 1 ELSE 0 END) AS completed_count,
+                   COALESCE(SUM(e.estimated_amount), 0) AS estimated_value
+            FROM enquiries e {booking_where}
+            GROUP BY e.request_type ORDER BY e.request_type""",
+        booking_params,
+    ).fetchall()
+    village_rows = conn.execute(
+        f"""SELECT COALESCE(NULLIF(TRIM(e.village), ''), eq.village, 'Unknown') AS village,
+                   COUNT(*) AS requests,
+                   SUM(CASE WHEN e.request_type = 'Rental' THEN 1 ELSE 0 END) AS rental_requests,
+                   SUM(CASE WHEN e.status = 'Completed' THEN 1 ELSE 0 END) AS completed_requests,
+                   COALESCE(SUM(e.estimated_amount), 0) AS estimated_demand
+            FROM enquiries e JOIN equipment eq ON eq.id = e.equipment_id
+            {booking_where}
+            GROUP BY COALESCE(NULLIF(TRIM(e.village), ''), eq.village, 'Unknown')
+            ORDER BY requests DESC, village COLLATE NOCASE""",
+        booking_params,
+    ).fetchall()
+    conn.close()
+    return {
+        "start_date": start_date.isoformat() if start_date else None,
+        "end_date": end_date.isoformat() if end_date else None,
+        "reported_revenue": float(payment_totals["reported_revenue"] or 0),
+        "payment_records": payment_totals["payment_count"] or 0,
+        "booking_summary": [dict(row) for row in booking_rows],
+        "village_demand": [dict(row) for row in village_rows],
+    }

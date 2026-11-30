@@ -57,7 +57,7 @@ class OwnerMarketplaceTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def create_listing(self):
-        return main.create_equipment(
+        listing = main.create_equipment(
             main.EquipmentCreate(
                 name="Marketplace Test Tractor",
                 category="Tractor",
@@ -70,6 +70,12 @@ class OwnerMarketplaceTests(unittest.TestCase):
             ),
             self.owner,
         )
+        main.review_equipment_listing(
+            listing["id"],
+            main.ListingReviewUpdate(status="approved"),
+            self.admin,
+        )
+        return listing
 
     def test_lender_cannot_submit_rental_request(self):
         rental_date = (date.today() + timedelta(days=30)).isoformat()
@@ -144,6 +150,182 @@ class OwnerMarketplaceTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as denied:
             main.demo_login(main.DemoLogin(role="admin"))
         self.assertEqual(denied.exception.status_code, 403)
+
+    def test_admin_verifies_and_reactivates_accounts(self):
+        reviewed = main.update_user_verification(
+            self.renter["id"],
+            main.AccountVerificationUpdate(status="verified", note="Identity checked."),
+            self.admin,
+        )
+        self.assertEqual(reviewed["status"], "verified")
+        renter_row = next(
+            user for user in main.get_admin_users(self.admin)
+            if user["id"] == self.renter["id"]
+        )
+        self.assertEqual(renter_row["account_verification_status"], "verified")
+
+        admin_token = f"Bearer {main._create_jwt(self.admin['id'], 'admin', 'access', 30)}"
+        main.update_user_account_status(
+            self.renter["id"], main.AccountStatusUpdate(is_active=False), admin_token
+        )
+        with self.assertRaises(HTTPException) as blocked:
+            renter_token = main._create_jwt(self.renter["id"], "renter", "access", 30)
+            main.get_current_user(f"Bearer {renter_token}")
+        self.assertEqual(blocked.exception.status_code, 403)
+        main.update_user_account_status(
+            self.renter["id"], main.AccountStatusUpdate(is_active=True), admin_token
+        )
+        self.assertTrue(next(
+            user for user in main.get_admin_users(self.admin)
+            if user["id"] == self.renter["id"]
+        )["is_active"])
+
+        with self.assertRaises(HTTPException) as forbidden:
+            main.get_admin_users(self.renter)
+        self.assertEqual(forbidden.exception.status_code, 403)
+
+        new_user = main.register_user(
+            main.UserRegister(
+                name="New Farmer",
+                email="new-farmer@example.test",
+                password="test-password",
+                role="renter",
+                village="Kampli",
+                phone="9999999997",
+            )
+        )
+        self.assertEqual(new_user["account_verification_status"], "pending")
+
+        with self.assertRaises(HTTPException) as self_block:
+            main.update_user_account_status(
+                self.admin["id"],
+                main.AccountStatusUpdate(is_active=False),
+                admin_token,
+            )
+        self.assertEqual(self_block.exception.status_code, 400)
+
+    def test_new_listings_require_admin_approval_before_publication(self):
+        listing = main.create_equipment(
+            main.EquipmentCreate(
+                name="Approval Queue Test Tractor",
+                category="Tractor",
+                description="A listing created to verify the approval workflow.",
+                village="Siruguppa",
+                rental_price_per_day=900,
+                purchase_price=450000,
+                owner_name="Ignored client name",
+                owner_phone="0000000000",
+            ),
+            self.owner,
+        )
+        self.assertEqual(listing["approval_status"], "pending")
+        self.assertNotIn(listing["id"], [item["id"] for item in main.get_equipment()])
+        with self.assertRaises(HTTPException) as hidden:
+            main.get_equipment_detail(listing["id"])
+        self.assertEqual(hidden.exception.status_code, 404)
+
+        decision = main.review_equipment_listing(
+            listing["id"],
+            main.ListingReviewUpdate(status="approved", note="Listing details checked."),
+            self.admin,
+        )
+        self.assertEqual(decision["status"], "approved")
+        self.assertIn(listing["id"], [item["id"] for item in main.get_equipment()])
+
+    def test_category_complaint_dispute_and_reporting_workflows(self):
+        category = main.create_equipment_category(
+            main.EquipmentCategoryCreate(name="Grain thresher"),
+            self.admin,
+        )
+        self.assertIn("Grain thresher", main.get_categories())
+        main.update_equipment_category_status(
+            category["id"], main.EquipmentCategoryStatusUpdate(is_active=False), self.admin
+        )
+        self.assertNotIn("Grain thresher", main.get_categories())
+        with self.assertRaises(HTTPException) as inactive_category:
+            main.create_equipment(
+                main.EquipmentCreate(
+                    name="Inactive Category Equipment",
+                    category="Grain thresher",
+                    description="An equipment listing with an inactive category.",
+                    village="Siruguppa",
+                    rental_price_per_day=800,
+                    purchase_price=400000,
+                    owner_name="Ignored client name",
+                    owner_phone="0000000000",
+                ),
+                self.owner,
+            )
+        self.assertEqual(inactive_category.exception.status_code, 400)
+
+        enquiry = main.submit_enquiry(
+            main.EnquiryCreate(
+                equipment_id=1,
+                user_id=self.renter["id"],
+                request_type="Rental",
+                customer_name="Complaint Test Farmer",
+                phone="9999999999",
+                village="Kampli",
+                start_date=(date.today() + timedelta(days=40)).isoformat(),
+                rental_days=2,
+            )
+        )
+        complaint = main.create_complaint(
+            main.ComplaintCreate(
+                subject="Late equipment delivery",
+                description="The equipment arrived later than the agreed booking time.",
+                enquiry_id=enquiry["id"],
+            ),
+            self.renter,
+        )
+        with self.assertRaises(HTTPException) as missing_resolution:
+            main.update_admin_complaint(
+                complaint["id"],
+                main.ComplaintUpdate(status="resolved"),
+                self.admin,
+            )
+        self.assertEqual(missing_resolution.exception.status_code, 400)
+        main.update_admin_complaint(
+            complaint["id"],
+            main.ComplaintUpdate(status="resolved", resolution_note="Delivery issue reviewed."),
+            self.admin,
+        )
+        self.assertEqual(main.get_admin_complaints(self.admin)[0]["status"], "resolved")
+
+        dispute = main.create_admin_dispute(
+            main.DisputeCreate(
+                enquiry_id=enquiry["id"],
+                summary="The renter and owner disagree about the booking charges.",
+            ),
+            self.admin,
+        )
+        with self.assertRaises(HTTPException) as duplicate:
+            main.create_admin_dispute(
+                main.DisputeCreate(
+                    enquiry_id=enquiry["id"],
+                    summary="Duplicate dispute for the same booking.",
+                ),
+                self.admin,
+            )
+        self.assertEqual(duplicate.exception.status_code, 409)
+        main.update_admin_dispute(
+            dispute["id"],
+            main.DisputeUpdate(status="resolved", resolution_note="Parties agreed to the corrected amount."),
+            self.admin,
+        )
+        self.assertEqual(main.get_admin_disputes(self.admin)[0]["status"], "resolved")
+
+        conn = main.get_db_connection()
+        conn.execute(
+            "INSERT INTO owner_payments (enquiry_id, owner_id, amount, paid_at) VALUES (?, ?, ?, ?)",
+            (enquiry["id"], self.owner["id"], 1800, date.today().isoformat()),
+        )
+        conn.commit()
+        conn.close()
+        report = main.get_admin_reports(date.today(), date.today(), self.admin)
+        self.assertEqual(report["reported_revenue"], 1800)
+        village = next(row for row in report["village_demand"] if row["village"] == "Kampli")
+        self.assertEqual(village["requests"], 1)
 
     def test_production_initialization_does_not_seed_demo_accounts_or_listings(self):
         original_db_path = main.DB_PATH
@@ -238,6 +420,12 @@ class OwnerMarketplaceTests(unittest.TestCase):
             self.owner,
         )
         self.assertEqual(updated["name"], "Updated Marketplace Tractor")
+        self.assertEqual(updated["approval_status"], "pending")
+        main.review_equipment_listing(
+            equipment_id,
+            main.ListingReviewUpdate(status="approved"),
+            self.admin,
+        )
         main.init_db()
         self.assertIn(
             equipment_id,
