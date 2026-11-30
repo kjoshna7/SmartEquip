@@ -50,12 +50,14 @@ export const Navbar: React.FC = () => {
               Equipment Catalogue
             </Link>
 
-            <Link
-              to="/frontdesk"
-              className={`nav-link ${location.pathname === '/frontdesk' ? 'active' : ''}`}
-            >
-              🏢 Front Desk
-            </Link>
+            {user?.role === 'frontdesk' && (
+              <Link
+                to="/frontdesk"
+                className={`nav-link ${location.pathname === '/frontdesk' ? 'active' : ''}`}
+              >
+                🏢 Front Desk
+              </Link>
+            )}
 
             {user && (
               <Link
@@ -126,7 +128,9 @@ export const Navbar: React.FC = () => {
           <div className="mobile-nav">
             <Link to="/" className="mobile-nav-link">Home</Link>
             <Link to="/equipment" className="mobile-nav-link">Equipment Catalogue</Link>
-            <Link to="/frontdesk" className="mobile-nav-link">🏢 Front Desk Operations</Link>
+            {user?.role === 'frontdesk' && (
+              <Link to="/frontdesk" className="mobile-nav-link">🏢 Front Desk Operations</Link>
+            )}
             {user && (
               <Link to="/dashboard" className="mobile-nav-link">
                 {user.role === 'renter' ? '👨‍🌾 My Bookings' : '🚜 Lender Machinery Hub'}

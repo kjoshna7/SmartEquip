@@ -1,4 +1,4 @@
-import { APMCGatePassModal } from '../components/APMCGatePassModal';
+import { EquipmentDispatchPassModal } from '../components/EquipmentDispatchPassModal';
 import { FileText } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
@@ -641,7 +641,7 @@ export const Dashboard: React.FC = () => {
                           className="btn btn-outline btn-xs flex items-center gap-1 text-slate-700"
                         >
                           <FileText size={13} />
-                          <span>APMC Gate Pass (ಅನುಮತಿ ಪತ್ರ)</span>
+                          <span>SmartEquip Equipment Dispatch Pass</span>
                         </button>
                       </div>
                       {(enq.status === 'Accepted' || enq.status === 'Confirmed') && (
@@ -1442,6 +1442,12 @@ export const Dashboard: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+      {viewPassEnquiry && (
+        <EquipmentDispatchPassModal
+          enquiry={viewPassEnquiry}
+          onClose={() => setViewPassEnquiry(null)}
+        />
       )}
     </div>
   );

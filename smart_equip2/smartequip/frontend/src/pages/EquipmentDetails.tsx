@@ -1,5 +1,5 @@
 import { BellaryWeatherBanner } from '../components/BellaryWeatherBanner';
-import { APMCGatePassModal } from '../components/APMCGatePassModal';
+import { EquipmentDispatchPassModal } from '../components/EquipmentDispatchPassModal';
 import { EquipmentReviews } from '../components/EquipmentReviews';
 import { getVillageDistance } from '../api';
 import { VillageDistanceResult } from '../types';
@@ -22,7 +22,7 @@ import {
   ArrowRight,
   Info
 } from 'lucide-react';
-import { getEquipmentById, getEquipmentAvailability, getPublicSeasonalRates, getSimilarEquipment, submitEnquiry } from '../api';
+import { getEnquiries, getEquipmentById, getEquipmentAvailability, getPublicSeasonalRates, getSimilarEquipment, submitEnquiry } from '../api';
 import { Equipment, EnquiryResponse, SeasonalRate } from '../types';
 import { useAuth } from '../context/AuthContext';
 import EquipmentImage from '../components/EquipmentImage';
@@ -45,6 +45,8 @@ export const EquipmentDetails: React.FC = () => {
   const [seasonalRates, setSeasonalRates] = useState<Array<Omit<SeasonalRate, 'id'>>>([]);
   const [seasonalRatesError, setSeasonalRatesError] = useState<string | null>(null);
   const [bookedDates, setBookedDates] = useState<string[]>([]);
+  const [activeUserBookings, setActiveUserBookings] = useState<EnquiryResponse[]>([]);
+  const [userBookingsError, setUserBookingsError] = useState<string | null>(null);
   const [availabilityLoading, setAvailabilityLoading] = useState(true);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -128,6 +130,42 @@ export const EquipmentDetails: React.FC = () => {
   }, [equipment]);
 
   useEffect(() => {
+    if (user?.role === 'lender' && equipment?.is_available_for_purchase) {
+      setRequestType('Purchase');
+    }
+  }, [equipment?.id, user?.role]);
+
+  useEffect(() => {
+    if (!equipment || !user || !['renter', 'farmer'].includes(user.role)) {
+      setActiveUserBookings([]);
+      setUserBookingsError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setUserBookingsError(null);
+    getEnquiries(user.id, 'renter')
+      .then((bookings) => {
+        if (cancelled) return;
+        setActiveUserBookings(bookings.filter((booking) =>
+          booking.equipment_id === equipment.id &&
+          booking.request_type === 'Rental' &&
+          ['Pending', 'Proposed', 'Accepted', 'Confirmed', 'Dispatched'].includes(booking.status)
+        ));
+      })
+      .catch((error: Error) => {
+        console.error('Could not load renter booking history:', error);
+        if (!cancelled) {
+          setUserBookingsError('Your existing bookings could not be checked. Please review My Bookings before submitting another request.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [equipment?.id, user?.id, user?.role]);
+
+  useEffect(() => {
     if (!equipment) return;
     setSeasonalRatesError(null);
     getPublicSeasonalRates(equipment.id)
@@ -150,6 +188,33 @@ export const EquipmentDetails: React.FC = () => {
       if (bookedDateSet.has(dateString)) return dateString;
     }
     return null;
+  };
+
+  const getOverlappingUserBooking = () => {
+    if (!startDate || !rentalDays) return null;
+    const selectedStart = Date.parse(`${startDate}T00:00:00Z`);
+    const selectedEnd = selectedStart + (rentalDays - 1) * 24 * 60 * 60 * 1000;
+
+    return activeUserBookings.find((booking) => {
+      const bookingStartDate = booking.proposed_start_date || booking.start_date;
+      const bookingDays = booking.proposed_rental_days ?? booking.rental_days ?? 1;
+      if (!bookingStartDate) return false;
+      const bookingStart = Date.parse(`${bookingStartDate.slice(0, 10)}T00:00:00Z`);
+      if (Number.isNaN(bookingStart)) return false;
+      const bookingEnd = bookingStart + (bookingDays - 1) * 24 * 60 * 60 * 1000;
+      return bookingStart <= selectedEnd && bookingEnd >= selectedStart;
+    }) || null;
+  };
+
+  const formatBookingDates = (booking: EnquiryResponse) => {
+    const bookingStartDate = booking.proposed_start_date || booking.start_date;
+    if (!bookingStartDate) return 'dates not set';
+    const start = bookingStartDate.slice(0, 10);
+    const days = booking.proposed_rental_days ?? booking.rental_days ?? 1;
+    const end = new Date(`${start}T00:00:00`);
+    end.setDate(end.getDate() + days - 1);
+    const formatDate = (date: Date) => date.toLocaleDateString('en-IN');
+    return days > 1 ? `${formatDate(new Date(`${start}T00:00:00`))} – ${formatDate(end)} (${days} days)` : formatDate(end);
   };
 
   const formatPrice = (val?: number) => {
@@ -199,6 +264,10 @@ export const EquipmentDetails: React.FC = () => {
     setSubmitError(null);
 
     if (!equipment) return;
+    if (user?.role === 'lender' && requestType === 'Rental') {
+      setSubmitError('Lender accounts cannot submit rental requests. Sign in with a renter account to rent equipment.');
+      return;
+    }
 
     if (!customerName.trim()) {
       setSubmitError('Please enter your full name.');
@@ -230,6 +299,14 @@ export const EquipmentDetails: React.FC = () => {
         return;
       }
       const conflictingDate = getConflictingRentalDate();
+      if (userBookingsError) {
+        setSubmitError(userBookingsError);
+        return;
+      }
+      if (getOverlappingUserBooking()) {
+        setSubmitError('Your existing booking overlaps these dates. Please choose another rental period or review My Bookings.');
+        return;
+      }
       if (conflictingDate) {
         setSubmitError(`${conflictingDate} is unavailable. Please choose another rental period.`);
         return;
@@ -356,7 +433,7 @@ export const EquipmentDetails: React.FC = () => {
                   </span>
                 )}
                 <div className="header-badges">
-                  {equipment.is_available_for_rent && (
+                  {equipment.is_available_for_rent && user?.role !== 'lender' && (
                     <span className="badge badge-rent">Available for Rent</span>
                   )}
                   {equipment.is_available_for_purchase && (
@@ -505,7 +582,11 @@ export const EquipmentDetails: React.FC = () => {
                 </div>
 
                 {/* Success Confirmation Modal / Banner */}
-                {enquirySuccess ? (
+                {user?.role === 'lender' && !equipment.is_available_for_purchase ? (
+                  <div className="alert alert-warning" role="status">
+                    Lender accounts cannot rent equipment, and this listing is not available for purchase.
+                  </div>
+                ) : enquirySuccess ? (
                   <div className="enquiry-success-box">
                     <div className="success-icon-wrap">
                       <CheckCircle2 size={42} className="text-emerald" />
@@ -562,7 +643,7 @@ export const EquipmentDetails: React.FC = () => {
                       className="btn btn-secondary btn-block mb-2 flex items-center justify-center gap-2"
                     >
                       <FileText size={18} />
-                      <span>View & Print APMC Transit Gate Pass (ಅನುಮತಿ ಪತ್ರ)</span>
+                      <span>View SmartEquip Equipment Dispatch Pass</span>
                     </button>
 
                     <div className="success-actions">
@@ -695,7 +776,9 @@ export const EquipmentDetails: React.FC = () => {
                           </div>
                         ) : (
                           <div className="availability-note" aria-live="polite">
-                            {getConflictingRentalDate()
+                            {getOverlappingUserBooking()
+                              ? `Your existing booking #${getOverlappingUserBooking()?.id} overlaps the selected dates. Choose another period.`
+                              : getConflictingRentalDate()
                               ? `This rental period includes an unavailable date (${getConflictingRentalDate()}). Choose other dates.`
                               : 'Selected rental dates are available.'}
                             {bookedDates.length > 0 && (
@@ -704,6 +787,29 @@ export const EquipmentDetails: React.FC = () => {
                                 {bookedDates.length > 8 ? `, and ${bookedDates.length - 8} more` : ''}
                               </div>
                             )}
+                          </div>
+                        )}
+                        {userBookingsError && (
+                          <div className="alert alert-warning" role="alert">
+                            {userBookingsError}
+                          </div>
+                        )}
+                        {activeUserBookings.length > 0 && (
+                          <div className="alert alert-warning" role="status">
+                            <strong>
+                              {getOverlappingUserBooking()
+                                ? 'You already have a booking that overlaps these dates.'
+                                : 'You already have an active booking for this equipment.'}
+                            </strong>
+                            <ul>
+                              {activeUserBookings.map((booking) => (
+                                <li key={booking.id}>
+                                  Booking #{booking.id} — {booking.status}, {formatBookingDates(booking)}
+                                  {getOverlappingUserBooking()?.id === booking.id && ' (overlaps your selected dates)'}
+                                </li>
+                              ))}
+                            </ul>
+                            <Link to="/dashboard">Review My Bookings</Link>
                           </div>
                         )}
                         <div className="form-group">
@@ -783,8 +889,10 @@ export const EquipmentDetails: React.FC = () => {
                     <button
                       type="submit"
                       disabled={submitting || (
-                        requestType === 'Rental' &&
-                        (availabilityLoading || !!availabilityError || !!getConflictingRentalDate())
+                        (user?.role === 'lender' && requestType === 'Rental') ||
+                        (requestType === 'Rental' &&
+                          (availabilityLoading || !!availabilityError || !!getConflictingRentalDate() ||
+                            !!getOverlappingUserBooking() || !!userBookingsError))
                       )}
                       className="btn btn-primary btn-block btn-lg submit-btn"
                     >
@@ -811,7 +919,7 @@ export const EquipmentDetails: React.FC = () => {
       </div>
 
       {showGatePass && enquirySuccess && (
-        <APMCGatePassModal
+        <EquipmentDispatchPassModal
           enquiry={enquirySuccess}
           onClose={() => setShowGatePass(false)}
         />

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useLocation, Navigate } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import Home from './pages/Home';
@@ -10,7 +10,19 @@ import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import AgriCopilot from './components/AgriCopilot';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
+
+const FrontDeskRoute: React.FC = () => {
+  const { user } = useAuth();
+
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+  if (user.role !== 'frontdesk') {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <FrontDesk />;
+};
 
 const ScrollToTop = () => {
   const { pathname, search } = useLocation();
@@ -34,7 +46,7 @@ export const App: React.FC = () => {
               <Route path="/" element={<Home />} />
               <Route path="/equipment" element={<EquipmentPage />} />
               <Route path="/equipment/:id" element={<EquipmentDetails />} />
-              <Route path="/frontdesk" element={<FrontDesk />} />
+              <Route path="/frontdesk" element={<FrontDeskRoute />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Signup />} />

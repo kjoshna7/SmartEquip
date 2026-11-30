@@ -19,7 +19,7 @@ export const Login: React.FC = () => {
     setIsSubmitting(true);
     try {
       await loginCustom(email, password);
-      navigate('/dashboard');
+      navigate('/');
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check credentials.');
     } finally {
@@ -31,7 +31,7 @@ export const Login: React.FC = () => {
     setError(null);
     try {
       await loginDemo(role);
-      navigate(role === 'frontdesk' ? '/frontdesk' : '/dashboard');
+      navigate('/');
     } catch (err: any) {
       setError(err.message || 'Demo login failed');
     }

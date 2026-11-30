@@ -3071,11 +3071,20 @@ async def upload_image(payload: UploadPayload, actor: dict = Depends(get_current
 
 
 @app.post("/api/enquiries", response_model=EnquiryResponse, status_code=status.HTTP_201_CREATED)
-def submit_enquiry(enquiry: EnquiryCreate):
+def submit_enquiry(
+    enquiry: EnquiryCreate,
+    authorization: Optional[str] = Header(default=None),
+):
+    actor = get_current_user(authorization) if isinstance(authorization, str) and authorization else None
     rental_start = None
     if enquiry.request_type not in {"Rental", "Purchase"}:
         raise HTTPException(status_code=400, detail="Request type must be Rental or Purchase.")
     if enquiry.request_type == "Rental":
+        if actor and actor["role"] == "lender":
+            raise HTTPException(
+                status_code=403,
+                detail="Lender accounts cannot submit rental requests. Sign in with a renter account to rent equipment.",
+            )
         if not enquiry.start_date or enquiry.rental_days is None:
             raise HTTPException(status_code=400, detail="Rental requests require a start date and duration.")
         rental_start = _parse_availability_date(enquiry.start_date)
@@ -3416,7 +3425,17 @@ def update_booking_workflow(enquiry_id: int, payload: EnquiryWorkflow, authoriza
 
 
 @app.patch("/api/enquiries/{enquiry_id}/status")
-def update_enquiry_status(enquiry_id: int, payload: StatusUpdate):
+def update_enquiry_status(
+    enquiry_id: int,
+    payload: StatusUpdate,
+    actor: dict = Depends(get_current_user),
+):
+    if actor["role"] != "frontdesk":
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Bellary front desk can update dispatch and completion status.",
+        )
+
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("BEGIN IMMEDIATE")

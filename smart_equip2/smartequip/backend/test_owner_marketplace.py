@@ -71,6 +71,26 @@ class OwnerMarketplaceTests(unittest.TestCase):
             self.owner,
         )
 
+    def test_lender_cannot_submit_rental_request(self):
+        rental_date = (date.today() + timedelta(days=30)).isoformat()
+        token = main._create_jwt(self.owner["id"], "lender", "access", 30)
+
+        with self.assertRaises(HTTPException) as denied:
+            main.submit_enquiry(
+                main.EnquiryCreate(
+                    equipment_id=1,
+                    user_id=self.owner["id"],
+                    request_type="Rental",
+                    customer_name="Test Lender",
+                    phone="9999999999",
+                    start_date=rental_date,
+                    rental_days=1,
+                ),
+                authorization=f"Bearer {token}",
+            )
+
+        self.assertEqual(denied.exception.status_code, 403)
+
     def test_verification_documents_are_private_and_admin_reviewable(self):
         listing = self.create_listing()
         self.assertEqual(

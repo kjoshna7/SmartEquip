@@ -281,10 +281,10 @@ export async function getSimilarEquipment(id: number | string): Promise<Equipmen
 export async function submitEnquiry(enquiry: EnquiryCreate): Promise<EnquiryResponse> {
   const response = await fetch(`${API_BASE}/api/enquiries`, {
     method: 'POST',
-    headers: {
+    headers: getAuthHeaders({
       'Content-Type': 'application/json',
       'Accept': 'application/json'
-    },
+    }),
     body: JSON.stringify(enquiry)
   });
 
@@ -347,10 +347,14 @@ export async function updateBookingWorkflow(
 export async function updateEnquiryStatus(id: number, status: string): Promise<any> {
   const response = await fetch(`${API_BASE}/api/enquiries/${id}/status`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ status })
   });
-  return response.json();
+  const data = await response.json().catch(() => ({ detail: 'Failed to update booking status.' }));
+  if (!response.ok) {
+    throw new Error(data.detail || 'Failed to update booking status.');
+  }
+  return data;
 }
 
 /**

@@ -44,7 +44,7 @@ export const Signup: React.FC = () => {
         password: password.trim(),
         role
       });
-      navigate('/dashboard');
+      navigate('/');
     } catch (err: any) {
       setError(err.message || 'Registration failed. Please check information.');
     } finally {
