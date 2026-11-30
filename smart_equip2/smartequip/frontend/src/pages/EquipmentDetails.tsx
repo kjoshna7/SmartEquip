@@ -5,7 +5,7 @@ import { getVillageDistance } from '../api';
 import { VillageDistanceResult } from '../types';
 import { FileText, Truck, Gauge } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   MapPin,
   Calendar,
@@ -27,6 +27,11 @@ import { Equipment, EnquiryResponse, SeasonalRate } from '../types';
 import { useAuth } from '../context/AuthContext';
 import EquipmentImage from '../components/EquipmentImage';
 import EquipmentCard from '../components/EquipmentCard';
+import {
+  clearPendingBookingDraft,
+  readPendingBookingDraft,
+  savePendingBookingDraft
+} from '../utils/bookingDraft';
 
 const ownerVerificationLabels = {
   not_submitted: 'Not verified',
@@ -38,6 +43,8 @@ const ownerVerificationLabels = {
 export const EquipmentDetails: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
 
   const [equipment, setEquipment] = useState<Equipment | null>(null);
   const [photoIndex, setPhotoIndex] = useState(0);
@@ -69,6 +76,7 @@ export const EquipmentDetails: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [enquirySuccess, setEnquirySuccess] = useState<EnquiryResponse | null>(null);
+  const [bookingDraftNotice, setBookingDraftNotice] = useState<string | null>(null);
 
   const [showGatePass, setShowGatePass] = useState(false);
   const [deliveryMode, setDeliveryMode] = useState<'self' | 'delivery'>('delivery');
@@ -259,11 +267,54 @@ export const EquipmentDetails: React.FC = () => {
     : [];
   const ownerVerificationStatus = equipment?.owner_verification_status || 'not_submitted';
 
+  useEffect(() => {
+    const query = new URLSearchParams(location.search);
+    if (!user || !equipment || query.get('resumeBooking') !== '1') return;
+
+    const draft = readPendingBookingDraft();
+    if (!draft || draft.equipmentId !== equipment.id) {
+      clearPendingBookingDraft();
+      navigate(`/equipment/${equipment.id}`, { replace: true });
+      return;
+    }
+
+    setRequestType(draft.requestType);
+    setCustomerName(draft.customerName);
+    setPhone(draft.phone);
+    setVillage(draft.village);
+    setStartDate(draft.startDate);
+    setRentalDays(draft.rentalDays);
+    setDeliveryMode(draft.deliveryMode);
+    setBookingDraftNotice('Your booking details are ready. Review availability and submit to confirm your request.');
+    clearPendingBookingDraft();
+    navigate(`/equipment/${equipment.id}`, { replace: true });
+  }, [user?.id, equipment?.id, location.search, navigate]);
+
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
 
     if (!equipment) return;
+    if (!user) {
+      try {
+        savePendingBookingDraft({
+          equipmentId: equipment.id,
+          requestType,
+          customerName: customerName.trim(),
+          phone: phone.trim(),
+          village,
+          startDate,
+          rentalDays: Number(rentalDays),
+          deliveryMode
+        });
+        navigate('/login?continueBooking=1');
+      } catch (err) {
+        console.error(err);
+        setSubmitError('Could not save your booking details. Please try again.');
+      }
+      return;
+    }
+
     if (user?.role === 'lender' && requestType === 'Rental') {
       setSubmitError('Lender accounts cannot submit rental requests. Sign in with a renter account to rent equipment.');
       return;
@@ -327,6 +378,7 @@ export const EquipmentDetails: React.FC = () => {
       });
 
       setEnquirySuccess(res);
+      clearPendingBookingDraft();
       setSubmitting(false);
     } catch (err: any) {
       console.error(err);
@@ -660,6 +712,16 @@ export const EquipmentDetails: React.FC = () => {
                 ) : (
                   /* Enquiry Form */
                   <form onSubmit={handleEnquirySubmit} className="enquiry-form">
+                    {!user && (
+                      <div className="alert alert-warning form-alert" role="status">
+                        Sign in or create an account to continue. Your booking details will be saved while you sign in.
+                      </div>
+                    )}
+                    {bookingDraftNotice && (
+                      <div className="alert alert-warning form-alert" role="status">
+                        {bookingDraftNotice}
+                      </div>
+                    )}
                     {submitError && (
                       <div className="alert alert-danger form-alert">
                         <AlertCircle size={16} />
@@ -888,9 +950,10 @@ export const EquipmentDetails: React.FC = () => {
 
                     <button
                       type="submit"
+                      formNoValidate={!user}
                       disabled={submitting || (
                         (user?.role === 'lender' && requestType === 'Rental') ||
-                        (requestType === 'Rental' &&
+                        (!!user && requestType === 'Rental' &&
                           (availabilityLoading || !!availabilityError || !!getConflictingRentalDate() ||
                             !!getOverlappingUserBooking() || !!userBookingsError))
                       )}
@@ -900,7 +963,7 @@ export const EquipmentDetails: React.FC = () => {
                         <span>Submitting Request...</span>
                       ) : (
                         <>
-                          <span>Submit {requestType} Request</span>
+                          <span>{user ? `Submit ${requestType} Request` : 'Sign in to continue booking'}</span>
                           <ArrowRight size={18} />
                         </>
                       )}

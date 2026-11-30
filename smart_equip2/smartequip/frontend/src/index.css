@@ -3774,7 +3774,7 @@ input, select, textarea {
 
 .auth-role-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   background: #f1f5f9;
   padding: 4px;
@@ -6091,6 +6091,48 @@ body {
 .admin-table-scroll {
   overflow-x: auto;
   width: 100%;
+}
+
+.admin-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(220px, 2fr) repeat(2, minmax(150px, 1fr)) auto;
+  align-items: end;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.admin-filter-bar label {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--slate-600);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.admin-filter-bar input,
+.admin-filter-bar select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  color: var(--slate-800);
+  background: #fff;
+  border: 1px solid var(--slate-300);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.admin-filter-count {
+  padding-bottom: 0.55rem;
+  color: var(--slate-500);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .admin-filter-bar {
+    grid-template-columns: 1fr;
+  }
 }
 
 .admin-table {

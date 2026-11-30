@@ -42,8 +42,10 @@ class OwnerMarketplaceTests(unittest.TestCase):
         self.renter = dict(conn.execute("SELECT * FROM users WHERE role = 'renter' LIMIT 1").fetchone())
         self.admin = dict(conn.execute("SELECT * FROM users WHERE role = 'admin' LIMIT 1").fetchone())
         conn.close()
+        self.authorization_headers = {}
         for actor in (self.owner, self.renter, self.admin):
             token = main._create_jwt(actor["id"], actor["role"], "access", 30)
+            self.authorization_headers[actor["role"]] = f"Bearer {token}"
             actor.update(main.get_current_user(f"Bearer {token}"))
 
         self.original_notifier = main._notify_booking_parties
@@ -98,6 +100,40 @@ class OwnerMarketplaceTests(unittest.TestCase):
             )
 
         self.assertEqual(denied.exception.status_code, 403)
+
+    def test_anonymous_cannot_submit_booking_request(self):
+        with self.assertRaises(HTTPException) as denied:
+            main.submit_enquiry(
+                main.EnquiryCreate(
+                    equipment_id=1,
+                    request_type="Purchase",
+                    customer_name="Guest Farmer",
+                    phone="9999999999",
+                )
+            )
+
+        self.assertEqual(denied.exception.status_code, 401)
+
+    def test_booking_is_linked_to_authenticated_user(self):
+        listing = self.create_listing()
+        enquiry = main.submit_enquiry(
+            main.EnquiryCreate(
+                equipment_id=listing["id"],
+                user_id=self.owner["id"],
+                request_type="Purchase",
+                customer_name="Test Farmer",
+                phone="9999999999",
+            ),
+            authorization=self.authorization_headers["renter"],
+        )
+        conn = main.get_db_connection()
+        booking = conn.execute(
+            "SELECT user_id FROM enquiries WHERE id = ?",
+            (enquiry["id"],),
+        ).fetchone()
+        conn.close()
+
+        self.assertEqual(booking["user_id"], self.renter["id"])
 
     def test_registration_requires_email_otp_before_login(self):
         registration = main.UserRegister(
@@ -439,6 +475,47 @@ class OwnerMarketplaceTests(unittest.TestCase):
             )
         self.assertEqual(self_block.exception.status_code, 400)
 
+    def test_admin_rejections_require_reasons_and_return_account_note(self):
+        with self.assertRaises(HTTPException) as missing_account_reason:
+            main.update_user_verification(
+                self.renter["id"],
+                main.AccountVerificationUpdate(status="rejected", note="  "),
+                self.admin,
+            )
+        self.assertEqual(missing_account_reason.exception.status_code, 400)
+
+        account_reason = "Please upload a clearer identity document."
+        main.update_user_verification(
+            self.renter["id"],
+            main.AccountVerificationUpdate(status="rejected", note=account_reason),
+            self.admin,
+        )
+        renter_profile = main.UserResponse(
+            **main.get_current_user(self.authorization_headers["renter"])
+        )
+        self.assertEqual(renter_profile.account_verification_note, account_reason)
+
+        listing = self.create_listing()
+        with self.assertRaises(HTTPException) as missing_listing_reason:
+            main.review_equipment_listing(
+                listing["id"],
+                main.ListingReviewUpdate(status="rejected", note=" "),
+                self.admin,
+            )
+        self.assertEqual(missing_listing_reason.exception.status_code, 400)
+
+        listing_reason = "Please correct the equipment photos."
+        main.review_equipment_listing(
+            listing["id"],
+            main.ListingReviewUpdate(status="rejected", note=listing_reason),
+            self.admin,
+        )
+        reviewed_listing = next(
+            item for item in main.get_admin_listings(self.admin)
+            if item["id"] == listing["id"]
+        )
+        self.assertEqual(reviewed_listing["approval_note"], listing_reason)
+
     def test_new_listings_require_admin_approval_before_publication(self):
         listing = main.create_equipment(
             main.EquipmentCreate(
@@ -503,7 +580,8 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 village="Kampli",
                 start_date=(date.today() + timedelta(days=40)).isoformat(),
                 rental_days=2,
-            )
+            ),
+            authorization=self.authorization_headers["renter"],
         )
         complaint = main.create_complaint(
             main.ComplaintCreate(
@@ -693,7 +771,8 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 phone="9999999999",
                 start_date=start.isoformat(),
                 rental_days=2,
-            )
+            ),
+            authorization=self.authorization_headers["renter"],
         )
         self.assertEqual(enquiry["estimated_amount"], 5000)
         insights = main.get_owner_insights(self.owner)
@@ -798,7 +877,8 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 request_type="Purchase",
                 customer_name="Test Farmer",
                 phone="9999999999",
-            )
+            ),
+            authorization=self.authorization_headers["renter"],
         )
         conn = main.get_db_connection()
         conn.execute(
@@ -861,7 +941,8 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 request_type="Purchase",
                 customer_name="Test Farmer",
                 phone="9999999999",
-            )
+            ),
+            authorization=self.authorization_headers["renter"],
         )
         with self.assertRaises(HTTPException) as incomplete:
             main.add_owner_payment(

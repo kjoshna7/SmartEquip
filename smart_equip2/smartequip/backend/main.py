@@ -1693,6 +1693,7 @@ class UserResponse(BaseModel):
     is_active: Optional[bool] = True
     email_verified: Optional[bool] = False
     account_verification_status: Optional[str] = "pending"
+    account_verification_note: Optional[str] = None
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
 
@@ -3357,6 +3358,8 @@ def submit_enquiry(
     authorization: Optional[str] = Header(default=None),
 ):
     actor = get_current_user(authorization) if isinstance(authorization, str) and authorization else None
+    if not actor:
+        raise HTTPException(status_code=401, detail="Sign in to submit a booking request.")
     rental_start = None
     if enquiry.request_type not in {"Rental", "Purchase"}:
         raise HTTPException(status_code=400, detail="Request type must be Rental or Purchase.")
@@ -3431,7 +3434,7 @@ def submit_enquiry(
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, CURRENT_TIMESTAMP)
     """, (
         enquiry.equipment_id,
-        enquiry.user_id,
+        actor["id"] if actor["role"] in {"renter", "lender"} else None,
         owner_id,
         enquiry.request_type,
         enquiry.customer_name.strip(),
@@ -4700,6 +4703,8 @@ def update_user_verification(
     actor: dict = Depends(get_current_user),
 ):
     _require_admin(actor)
+    if payload.status == "rejected" and not (payload.note and payload.note.strip()):
+        raise HTTPException(status_code=400, detail="A reason is required when rejecting an account.")
     conn = get_db_connection()
     user = conn.execute(
         "SELECT id, role FROM users WHERE id = ?",
@@ -4750,6 +4755,8 @@ def review_equipment_listing(
     actor: dict = Depends(get_current_user),
 ):
     _require_admin(actor)
+    if payload.status == "rejected" and not (payload.note and payload.note.strip()):
+        raise HTTPException(status_code=400, detail="A reason is required when rejecting a listing.")
     conn = get_db_connection()
     listing = conn.execute(
         "SELECT id FROM equipment WHERE id = ? AND is_deleted = 0",

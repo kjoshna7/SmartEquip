@@ -453,6 +453,14 @@ export const Dashboard: React.FC = () => {
               <p className="dashboard-contact">
                 Phone: <strong>{user.phone}</strong> • Email: {user.email}
               </p>
+              {(isRenter || isLender) && user.account_verification_status === 'rejected' && (
+                <div className="alert alert-warning mt-2" role="status">
+                  <AlertCircle size={16} />
+                  <span>
+                    Account verification needs attention: {user.account_verification_note || 'Please contact the administration team.'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {isLender && (

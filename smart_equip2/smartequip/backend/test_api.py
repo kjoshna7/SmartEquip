@@ -14,6 +14,7 @@ import main
 
 print("1. Initializing DB...")
 main.init_db()
+renter_authorization = f"Bearer {main._create_jwt(1, 'renter', 'access', 30)}"
 
 conn = main.get_db_connection()
 cursor = conn.cursor()
@@ -65,7 +66,7 @@ rental_enquiry = main.EnquiryCreate(
     start_date="2027-02-15",
     rental_days=4
 )
-res_enq = main.submit_enquiry(rental_enquiry)
+res_enq = main.submit_enquiry(rental_enquiry, authorization=renter_authorization)
 expected_est = equip_1["rental_price_per_day"] * 4
 print(f"7. Rental Enquiry Created: ID #{res_enq['id']}, Estimated Amount: {res_enq['estimated_amount']} (Expected: {expected_est})")
 assert res_enq["estimated_amount"] == expected_est
@@ -94,7 +95,7 @@ purchase_enquiry = main.EnquiryCreate(
     customer_name="Suresh Patel",
     phone="9811122233"
 )
-res_purch = main.submit_enquiry(purchase_enquiry)
+res_purch = main.submit_enquiry(purchase_enquiry, authorization=renter_authorization)
 print(f"8. Purchase Enquiry Created: ID #{res_purch['id']}, Estimated Amount: {res_purch['estimated_amount']} (Expected: {equip_1['purchase_price']})")
 assert res_purch["estimated_amount"] == equip_1["purchase_price"]
 
@@ -137,7 +138,7 @@ workflow_enquiry = main.submit_enquiry(main.EnquiryCreate(
     phone="9876543210",
     start_date=requested_start,
     rental_days=2
-))
+), authorization=renter_authorization)
 workflow_id = workflow_enquiry["id"]
 proposal_result = main.update_booking_workflow(workflow_id, main.EnquiryWorkflow(
     actor_id=2,
@@ -183,7 +184,7 @@ owner_accept_request = main.submit_enquiry(main.EnquiryCreate(
     phone="9876543210",
     start_date=(date.today() + timedelta(days=70)).isoformat(),
     rental_days=1
-))
+), authorization=renter_authorization)
 accepted_result = main.update_booking_workflow(owner_accept_request["id"], main.EnquiryWorkflow(
     actor_id=2,
     actor_role="lender",
@@ -198,7 +199,7 @@ decline_request = main.submit_enquiry(main.EnquiryCreate(
     phone="9876543210",
     start_date=(date.today() + timedelta(days=80)).isoformat(),
     rental_days=1
-))
+), authorization=renter_authorization)
 declined_result = main.update_booking_workflow(decline_request["id"], main.EnquiryWorkflow(
     actor_id=2,
     actor_role="lender",

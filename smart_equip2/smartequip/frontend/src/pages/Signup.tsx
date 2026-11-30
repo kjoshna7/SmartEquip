@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { User as UserIcon, MapPin, Phone, Mail, Lock, Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { VILLAGES } from '../data/equipment';
 import { requestAuthOtp, verifyAuthOtp } from '../api';
+import { getBookingContinuationPath } from '../utils/bookingDraft';
 
 export const Signup: React.FC = () => {
   const [role, setRole] = useState<'renter' | 'lender'>('renter');
@@ -23,6 +24,8 @@ export const Signup: React.FC = () => {
 
   const { register, loginCustom } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const postSignupPath = () => getBookingContinuationPath(location.search);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,7 +73,7 @@ export const Signup: React.FC = () => {
     try {
       await verifyAuthOtp(email, otp, 'verify_email');
       await loginCustom(email, password.trim());
-      navigate('/');
+      navigate(postSignupPath());
     } catch (err: any) {
       setError(err.message || 'Could not verify the email address.');
     } finally {
@@ -313,7 +316,10 @@ export const Signup: React.FC = () => {
         <div className="auth-footer mt-6 text-center">
           <p className="text-slate-600">
             Already have an account?{' '}
-            <Link to="/login" className="auth-link text-emerald font-semibold">
+            <Link
+              to={new URLSearchParams(location.search).get('continueBooking') === '1' ? '/login?continueBooking=1' : '/login'}
+              className="auth-link text-emerald font-semibold"
+            >
               Sign In here (ಸೈನ್ ಇನ್)
             </Link>
           </p>

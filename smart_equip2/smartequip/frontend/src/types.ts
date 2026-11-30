@@ -45,6 +45,7 @@ export interface User {
   is_active?: boolean;
   email_verified?: boolean;
   account_verification_status?: 'pending' | 'verified' | 'rejected';
+  account_verification_note?: string | null;
   access_token?: string;
   refresh_token?: string;
 }

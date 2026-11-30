@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Tractor, User as UserIcon, ShieldCheck, ArrowRight, AlertCircle, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { requestAuthOtp, verifyAuthOtp } from '../api';
+import { getBookingContinuationPath } from '../utils/bookingDraft';
 
 export const Login: React.FC = () => {
-  const [selectedRole, setSelectedRole] = useState<'renter' | 'lender'>('renter');
+  const location = useLocation();
+  const [selectedRole, setSelectedRole] = useState<'renter' | 'lender' | 'admin'>(() =>
+    new URLSearchParams(location.search).get('role') === 'admin' ? 'admin' : 'renter'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -24,14 +28,15 @@ export const Login: React.FC = () => {
 
   const { loginCustom, loginDemo, loading } = useAuth();
   const navigate = useNavigate();
+  const postLoginPath = () => getBookingContinuationPath(location.search);
 
   const handleStandardLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setIsSubmitting(true);
     try {
-      await loginCustom(email, password);
-      navigate('/');
+      const authenticatedUser = await loginCustom(email, password);
+      navigate(authenticatedUser.role === 'admin' ? '/admin' : postLoginPath());
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check credentials.');
       setVerificationRequired(err.message?.includes('Verify your email address') || false);
@@ -64,8 +69,8 @@ export const Login: React.FC = () => {
     setIsSubmitting(true);
     try {
       await verifyAuthOtp(email, verificationOtp, 'verify_email');
-      await loginCustom(email, password);
-      navigate('/');
+      const authenticatedUser = await loginCustom(email, password);
+      navigate(authenticatedUser.role === 'admin' ? '/admin' : postLoginPath());
     } catch (err: any) {
       setError(err.message || 'Could not verify the email address.');
     } finally {
@@ -135,7 +140,7 @@ export const Login: React.FC = () => {
     setError(null);
     try {
       await loginDemo(role);
-      navigate('/');
+      navigate(postLoginPath());
     } catch (err: any) {
       setError(err.message || 'Demo login failed');
     }
@@ -212,6 +217,13 @@ export const Login: React.FC = () => {
           >
             🚜 Machinery Owner (ಮಾಲೀಕ)
           </button>
+          <button
+            type="button"
+            className={`role-tab ${selectedRole === 'admin' ? 'active' : ''}`}
+            onClick={() => setSelectedRole('admin')}
+          >
+            🛡️ Administrator
+          </button>
         </div>
 
         <form onSubmit={handleStandardLogin} className="auth-form" hidden={forgotPassword}>
@@ -220,7 +232,13 @@ export const Login: React.FC = () => {
             <input
               type="email"
               required
-              placeholder={selectedRole === 'renter' ? 'renter@smartequip.in' : 'lender@smartequip.in'}
+              placeholder={
+                selectedRole === 'renter'
+                  ? 'renter@smartequip.in'
+                  : selectedRole === 'lender'
+                    ? 'lender@smartequip.in'
+                    : 'Administrator email'
+              }
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="form-control"
@@ -250,7 +268,11 @@ export const Login: React.FC = () => {
             disabled={isSubmitting || loading}
             className="btn btn-primary btn-block auth-submit-btn"
           >
-            <span>{isSubmitting ? 'Signing In...' : `Sign In as ${selectedRole === 'renter' ? 'Farmer' : 'Lender'}`}</span>
+            <span>
+              {isSubmitting
+                ? 'Signing In...'
+                : `Sign In as ${selectedRole === 'renter' ? 'Farmer' : selectedRole === 'lender' ? 'Lender' : 'Administrator'}`}
+            </span>
             <ArrowRight size={18} />
           </button>
         </form>
@@ -402,7 +424,10 @@ export const Login: React.FC = () => {
         <div className="auth-footer mt-6 text-center">
           <p className="text-slate-600">
             Don't have an account yet?{' '}
-            <Link to="/signup" className="auth-link text-emerald font-semibold">
+            <Link
+              to={new URLSearchParams(location.search).get('continueBooking') === '1' ? '/signup?continueBooking=1' : '/signup'}
+              className="auth-link text-emerald font-semibold"
+            >
               Create New Account (ಸೈನ್ ಅಪ್)
             </Link>
           </p>

@@ -5,7 +5,7 @@ import { demoLogin, loginUser, registerUser } from '../api';
 interface AuthContextType {
   user: User | null;
   loginDemo: (role: 'renter' | 'lender' | 'frontdesk') => Promise<void>;
-  loginCustom: (email: string, pass: string) => Promise<void>;
+  loginCustom: (email: string, pass: string) => Promise<User>;
   register: (data: UserRegister) => Promise<User>;
   logout: () => void;
   loading: boolean;
@@ -86,6 +86,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const u = await loginUser(email, pass);
       setUser(u);
       localStorage.setItem('smartequip_user', JSON.stringify(u));
+      return u;
     } finally {
       setLoading(false);
     }

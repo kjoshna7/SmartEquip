@@ -1,4 +1,4 @@
-import React, { FormEvent, useCallback, useEffect, useState } from 'react';
+import React, { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -43,6 +43,9 @@ import {
 } from '../types';
 
 type AdminTab = 'overview' | 'accounts' | 'listings' | 'complaints' | 'disputes' | 'categories' | 'reports';
+type AccountVerificationFilter = 'all' | 'pending' | 'verified' | 'rejected';
+type AccountAccessFilter = 'all' | 'active' | 'blocked';
+type ListingApprovalFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
 const TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'overview', label: 'Overview' },
@@ -97,6 +100,11 @@ export const AdminDashboard: React.FC = () => {
   const [disputeSummary, setDisputeSummary] = useState('');
   const [reportStartDate, setReportStartDate] = useState('');
   const [reportEndDate, setReportEndDate] = useState('');
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountVerificationFilter, setAccountVerificationFilter] = useState<AccountVerificationFilter>('all');
+  const [accountAccessFilter, setAccountAccessFilter] = useState<AccountAccessFilter>('all');
+  const [listingSearch, setListingSearch] = useState('');
+  const [listingApprovalFilter, setListingApprovalFilter] = useState<ListingApprovalFilter>('all');
 
   const loadData = useCallback(async (startDate?: string, endDate?: string) => {
     setLoading(true);
@@ -135,6 +143,42 @@ export const AdminDashboard: React.FC = () => {
       setLoading(false);
     }
   }, []);
+
+  const filteredUsers = useMemo(() => {
+    const query = accountSearch.trim().toLowerCase();
+    return users.filter((account) => {
+      const isVerifiable = account.role === 'renter' || account.role === 'lender';
+      const matchesSearch = !query || [
+        account.name,
+        account.email,
+        account.phone,
+        account.village,
+        account.role
+      ].some((value) => value.toLowerCase().includes(query));
+      const matchesVerification = accountVerificationFilter === 'all' || (
+        isVerifiable && account.account_verification_status === accountVerificationFilter
+      );
+      const matchesAccess = accountAccessFilter === 'all' ||
+        account.is_active === (accountAccessFilter === 'active');
+      return matchesSearch && matchesVerification && matchesAccess;
+    });
+  }, [users, accountSearch, accountVerificationFilter, accountAccessFilter]);
+
+  const filteredListings = useMemo(() => {
+    const query = listingSearch.trim().toLowerCase();
+    return listings.filter((listing) => {
+      const matchesSearch = !query || [
+        listing.name,
+        listing.category,
+        listing.village,
+        listing.owner_name || '',
+        listing.owner_email || ''
+      ].some((value) => value.toLowerCase().includes(query));
+      const matchesApproval = listingApprovalFilter === 'all' ||
+        listing.approval_status === listingApprovalFilter;
+      return matchesSearch && matchesApproval;
+    });
+  }, [listings, listingSearch, listingApprovalFilter]);
 
   useEffect(() => {
     if (user?.role === 'admin') void loadData();
@@ -202,7 +246,7 @@ export const AdminDashboard: React.FC = () => {
         <ShieldCheck size={42} />
         <h1>Administrator access required</h1>
         <p>Sign in with an administrator account to manage SmartEquip operations.</p>
-        <Link to="/login" className="btn btn-primary">Administrator sign in</Link>
+        <Link to="/login?role=admin" className="btn btn-primary">Administrator sign in</Link>
       </section>
     );
   }
@@ -274,11 +318,48 @@ export const AdminDashboard: React.FC = () => {
                     <div><h2>Farmer and owner accounts</h2><p>Verify user-submitted accounts and block or reactivate access.</p></div>
                     <Users size={22} />
                   </div>
+                  <div className="admin-filter-bar">
+                    <label>
+                      Search accounts
+                      <input
+                        type="search"
+                        value={accountSearch}
+                        onChange={(event) => setAccountSearch(event.target.value)}
+                        placeholder="Name, email, phone, village, or role"
+                      />
+                    </label>
+                    <label>
+                      Verification
+                      <select
+                        value={accountVerificationFilter}
+                        onChange={(event) => setAccountVerificationFilter(event.target.value as AccountVerificationFilter)}
+                      >
+                        <option value="all">All statuses</option>
+                        <option value="pending">Pending</option>
+                        <option value="verified">Verified</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                    </label>
+                    <label>
+                      Access
+                      <select
+                        value={accountAccessFilter}
+                        onChange={(event) => setAccountAccessFilter(event.target.value as AccountAccessFilter)}
+                      >
+                        <option value="all">All access</option>
+                        <option value="active">Active</option>
+                        <option value="blocked">Blocked</option>
+                      </select>
+                    </label>
+                    <span className="admin-filter-count" aria-live="polite">
+                      Showing {filteredUsers.length} of {users.length} accounts
+                    </span>
+                  </div>
                   <div className="admin-table-scroll">
                     <table className="admin-table">
                       <thead><tr><th>User</th><th>Role / village</th><th>Account verification</th><th>Owner documents</th><th>Access</th></tr></thead>
                       <tbody>
-                        {users.map((account) => (
+                        {filteredUsers.map((account) => (
                           <tr key={account.id}>
                             <td><strong>{account.name}</strong><small>{account.email} · {account.phone}</small></td>
                             <td>{account.role}<small>{account.village}</small></td>
@@ -297,12 +378,19 @@ export const AdminDashboard: React.FC = () => {
                                   <input
                                     value={verificationNotes[account.id] ?? ''}
                                     onChange={(event) => setVerificationNotes((value) => ({ ...value, [account.id]: event.target.value }))}
-                                    placeholder="Review note (optional)"
+                                    placeholder="Review note (required to reject)"
                                     aria-label={`Verification note for ${account.name}`}
                                   />
+                                  {(verificationDrafts[account.id] ?? account.account_verification_status) === 'rejected' &&
+                                    !verificationNotes[account.id]?.trim() && (
+                                      <small>A reason is required to reject this account.</small>
+                                    )}
                                   <button
                                     className="btn btn-sm btn-primary"
-                                    disabled={busy}
+                                    disabled={busy || (
+                                      (verificationDrafts[account.id] ?? account.account_verification_status) === 'rejected' &&
+                                      !verificationNotes[account.id]?.trim()
+                                    )}
                                     onClick={() => void runAction(
                                       () => setAdminAccountVerification(
                                         account.id,
@@ -333,7 +421,7 @@ export const AdminDashboard: React.FC = () => {
                             </td>
                           </tr>
                         ))}
-                        {users.length === 0 && <EmptyRow columns={5} text="No accounts found." />}
+                        {filteredUsers.length === 0 && <EmptyRow columns={5} text="No accounts match these filters." />}
                       </tbody>
                     </table>
                   </div>
@@ -350,11 +438,37 @@ export const AdminDashboard: React.FC = () => {
                   <div><h2>Listing approval queue</h2><p>Approval is required before a listing appears in search or accepts bookings.</p></div>
                   <ClipboardCheck size={22} />
                 </div>
+                <div className="admin-filter-bar">
+                  <label>
+                    Search listings
+                    <input
+                      type="search"
+                      value={listingSearch}
+                      onChange={(event) => setListingSearch(event.target.value)}
+                      placeholder="Equipment, category, owner, or village"
+                    />
+                  </label>
+                  <label>
+                    Review status
+                    <select
+                      value={listingApprovalFilter}
+                      onChange={(event) => setListingApprovalFilter(event.target.value as ListingApprovalFilter)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="pending">Pending</option>
+                      <option value="approved">Approved</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  </label>
+                  <span className="admin-filter-count" aria-live="polite">
+                    Showing {filteredListings.length} of {listings.length} listings
+                  </span>
+                </div>
                 <div className="admin-table-scroll">
                   <table className="admin-table">
                     <thead><tr><th>Equipment</th><th>Owner</th><th>Village / rates</th><th>Review status</th><th>Decision</th></tr></thead>
                     <tbody>
-                      {listings.map((listing) => (
+                      {filteredListings.map((listing) => (
                         <tr key={listing.id}>
                           <td><strong>{listing.name}</strong><small>{listing.category} · Submitted {formatDate(listing.created_at)}</small></td>
                           <td>{listing.owner_name || 'Unassigned'}<small>{listing.owner_email || ''}</small></td>
@@ -365,15 +479,18 @@ export const AdminDashboard: React.FC = () => {
                               className="admin-review-note"
                               value={listingNotes[listing.id] ?? ''}
                               onChange={(event) => setListingNotes((value) => ({ ...value, [listing.id]: event.target.value }))}
-                              placeholder="Review note (optional)"
+                              placeholder="Review note (required to reject)"
                               aria-label={`Review note for listing ${listing.id}`}
                             />
+                            {!listingNotes[listing.id]?.trim() && (
+                              <small>A reason is required to reject this listing.</small>
+                            )}
                             <div className="admin-row-actions">
                               <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void runAction(
                                 () => reviewAdminListing(listing.id, 'approved', listingNotes[listing.id]),
                                 'Listing approved and published.'
                               )}>Approve</button>
-                              <button className="btn btn-sm btn-outline" disabled={busy} onClick={() => void runAction(
+                              <button className="btn btn-sm btn-outline" disabled={busy || !listingNotes[listing.id]?.trim()} onClick={() => void runAction(
                                 () => reviewAdminListing(listing.id, 'rejected', listingNotes[listing.id]),
                                 'Listing rejected and hidden.'
                               )}>Reject</button>
@@ -381,7 +498,7 @@ export const AdminDashboard: React.FC = () => {
                           </td>
                         </tr>
                       ))}
-                      {listings.length === 0 && <EmptyRow columns={5} text="No listings to review." />}
+                      {filteredListings.length === 0 && <EmptyRow columns={5} text="No listings match these filters." />}
                     </tbody>
                   </table>
                 </div>
