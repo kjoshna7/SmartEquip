@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { User as UserIcon, MapPin, Phone, Mail, Lock, Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { VILLAGES } from '../data/equipment';
+import { requestAuthOtp, verifyAuthOtp } from '../api';
 
 export const Signup: React.FC = () => {
   const [role, setRole] = useState<'renter' | 'lender'>('renter');
@@ -16,8 +17,11 @@ export const Signup: React.FC = () => {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otp, setOtp] = useState('');
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
 
-  const { register } = useAuth();
+  const { register, loginCustom } = useAuth();
   const navigate = useNavigate();
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -36,7 +40,7 @@ export const Signup: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      await register({
+      const newUser = await register({
         name: name.trim(),
         phone,
         village,
@@ -44,9 +48,49 @@ export const Signup: React.FC = () => {
         password: password.trim(),
         role
       });
-      navigate('/');
+      setEmail(newUser.email);
+      setOtpStep(true);
+      const result = await requestAuthOtp(newUser.email, 'verify_email');
+      setOtpNotice(
+        result.development_otp
+          ? `Development OTP: ${result.development_otp}`
+          : 'A verification code has been sent to your email address.'
+      );
     } catch (err: any) {
       setError(err.message || 'Registration failed. Please check information.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleOtpVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await verifyAuthOtp(email, otp, 'verify_email');
+      await loginCustom(email, password.trim());
+      navigate('/');
+    } catch (err: any) {
+      setError(err.message || 'Could not verify the email address.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setError(null);
+    setOtpNotice(null);
+    setIsSubmitting(true);
+    try {
+      const result = await requestAuthOtp(email, 'verify_email');
+      setOtpNotice(
+        result.development_otp
+          ? `Development OTP: ${result.development_otp}`
+          : 'A new verification code has been sent to your email address.'
+      );
+    } catch (err: any) {
+      setError(err.message || 'Could not resend the verification code.');
     } finally {
       setIsSubmitting(false);
     }
@@ -74,6 +118,38 @@ export const Signup: React.FC = () => {
           </div>
         )}
 
+        {otpStep ? (
+          <div className="auth-form">
+            <p className="auth-subtitle">
+              Enter the 6-digit code sent to <strong>{email}</strong>. The code expires in 10 minutes.
+            </p>
+            {otpNotice && <div className="alert alert-warning mb-4" role="status">{otpNotice}</div>}
+            <form onSubmit={handleOtpVerification}>
+              <div className="form-group mb-4">
+                <label htmlFor="signupOtp" className="form-label">Email verification code</label>
+                <input
+                  id="signupOtp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
+                  required
+                  value={otp}
+                  onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="form-control"
+                />
+              </div>
+              <button type="submit" disabled={isSubmitting} className="btn btn-primary btn-block auth-submit-btn">
+                {isSubmitting ? 'Verifying...' : 'Verify Email and Continue'}
+              </button>
+            </form>
+            <button type="button" onClick={handleResendOtp} disabled={isSubmitting} className="btn btn-outline btn-block mt-3">
+              Resend code
+            </button>
+          </div>
+        ) : (
+          <>
         {/* Account Role Choice */}
         <div className="signup-role-selection mb-6">
           <label className="form-label font-bold mb-2 block">Choose Account Type (ಖಾತೆಯ ವಿಧ ಆಯ್ಕೆಮಾಡಿ):</label>
@@ -231,6 +307,8 @@ export const Signup: React.FC = () => {
             <ArrowRight size={18} />
           </button>
         </form>
+          </>
+        )}
 
         <div className="auth-footer mt-6 text-center">
           <p className="text-slate-600">

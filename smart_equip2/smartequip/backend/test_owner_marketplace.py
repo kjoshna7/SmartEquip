@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from datetime import date, timedelta
+from unittest.mock import patch
 
 from fastapi import HTTPException
 
@@ -15,7 +16,7 @@ class OwnerMarketplaceTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_paths = (main.DB_PATH, main.UPLOAD_DIR, main.PRIVATE_UPLOAD_DIR)
         self.original_app_env = os.environ.get("APP_ENV")
-        os.environ["APP_ENV"] = "development"
+        os.environ["APP_ENV"] = "test"
         main.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
         main.UPLOAD_DIR = os.path.join(self.temp_dir.name, "uploads")
         main.PRIVATE_UPLOAD_DIR = os.path.join(self.temp_dir.name, "private_uploads")
@@ -96,6 +97,158 @@ class OwnerMarketplaceTests(unittest.TestCase):
             )
 
         self.assertEqual(denied.exception.status_code, 403)
+
+    def test_registration_requires_email_otp_before_login(self):
+        registration = main.UserRegister(
+            name="OTP Test Farmer",
+            email="otp-farmer@example.test",
+            password="test-password",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999997",
+        )
+        created_user = main.register_user(registration)
+        self.assertFalse(created_user["email_verified"])
+        self.assertNotIn("access_token", created_user)
+
+        with self.assertRaises(HTTPException) as unverified_login:
+            main.login_user(main.UserLogin(email=registration.email, password=registration.password))
+        self.assertEqual(unverified_login.exception.status_code, 403)
+        token = main._create_jwt(created_user["id"], "renter", "access", 30)
+        with self.assertRaises(HTTPException) as unverified_request:
+            main.get_current_user(f"Bearer {token}")
+        self.assertEqual(unverified_request.exception.status_code, 403)
+
+        otp_response = main.request_auth_otp(
+            main.OTPRequest(email=registration.email, purpose="verify_email")
+        )
+        main.verify_auth_otp(main.OTPVerify(
+            email=registration.email,
+            otp=otp_response["development_otp"],
+            purpose="verify_email",
+        ))
+
+        verified_login = main.login_user(
+            main.UserLogin(email=registration.email, password=registration.password)
+        )
+        self.assertTrue(verified_login["email_verified"])
+        with self.assertRaises(HTTPException):
+            main.verify_auth_otp(main.OTPVerify(
+                email=registration.email,
+                otp=otp_response["development_otp"],
+                purpose="verify_email",
+            ))
+
+    def test_otp_expiry_and_failed_attempt_limit(self):
+        registration = main.UserRegister(
+            name="OTP Expiry Farmer",
+            email="otp-expiry@example.test",
+            password="test-password",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999996",
+        )
+        main.register_user(registration)
+        response = main.request_auth_otp(
+            main.OTPRequest(email=registration.email, purpose="verify_email")
+        )
+        conn = main.get_db_connection()
+        conn.execute(
+            "UPDATE password_otps SET expires_at = ? WHERE LOWER(email) = LOWER(?)",
+            ((main.datetime.utcnow() - main.timedelta(minutes=1)).isoformat(), registration.email),
+        )
+        conn.commit()
+        conn.close()
+        with self.assertRaises(HTTPException) as expired:
+            main.verify_auth_otp(main.OTPVerify(
+                email=registration.email,
+                otp=response["development_otp"],
+                purpose="verify_email",
+            ))
+        self.assertEqual(expired.exception.status_code, 400)
+
+        response = main.request_auth_otp(
+            main.OTPRequest(email=registration.email, purpose="verify_email")
+        )
+        for attempt in range(5):
+            with self.assertRaises(HTTPException) as invalid:
+                main.verify_auth_otp(main.OTPVerify(
+                    email=registration.email,
+                    otp="999998" if response["development_otp"] == "999999" else "999999",
+                    purpose="verify_email",
+                ))
+            self.assertEqual(invalid.exception.status_code, 429 if attempt == 4 else 400)
+        with self.assertRaises(HTTPException):
+            main.verify_auth_otp(main.OTPVerify(
+                email=registration.email,
+                otp=response["development_otp"],
+                purpose="verify_email",
+            ))
+
+    def test_non_development_otp_requires_email_delivery(self):
+        registration = main.UserRegister(
+            name="OTP Delivery Farmer",
+            email="otp-delivery@example.test",
+            password="test-password",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999995",
+        )
+        main.register_user(registration)
+        os.environ["APP_ENV"] = "production"
+        with patch.object(main, "_send_email_notification", return_value=(False, "SMTP unavailable")) as sender:
+            with self.assertRaises(HTTPException) as unavailable:
+                main.request_auth_otp(
+                    main.OTPRequest(email=registration.email, purpose="verify_email")
+                )
+        self.assertEqual(unavailable.exception.status_code, 503)
+        sender.assert_called_once()
+
+        with patch.object(main, "_send_email_notification", return_value=(True, "")):
+            response = main.request_auth_otp(
+                main.OTPRequest(email=registration.email, purpose="verify_email")
+            )
+        self.assertIsNone(response["development_otp"])
+
+    def test_development_otp_uses_configured_smtp(self):
+        registration = main.UserRegister(
+            name="OTP Gmail Farmer",
+            email="otp-gmail@example.test",
+            password="test-password",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999993",
+        )
+        main.register_user(registration)
+        os.environ["APP_ENV"] = "development"
+        with patch.dict(os.environ, {"SMTP_HOST": "smtp.gmail.com", "SMTP_FROM": "sender@gmail.com"}):
+            with patch.object(main, "_send_email_notification", return_value=(True, "")) as sender:
+                response = main.request_auth_otp(
+                    main.OTPRequest(email=registration.email, purpose="verify_email")
+                )
+        self.assertIsNone(response["development_otp"])
+        sender.assert_called_once()
+        self.assertEqual(sender.call_args.args[0], registration.email)
+
+    def test_otp_requests_are_rate_limited(self):
+        registration = main.UserRegister(
+            name="OTP Rate Limit Farmer",
+            email="otp-rate-limit@example.test",
+            password="test-password",
+            role="renter",
+            village="Siruguppa",
+            phone="9999999994",
+        )
+        main.register_user(registration)
+        for _ in range(5):
+            main.request_auth_otp(
+                main.OTPRequest(email=registration.email, purpose="verify_email")
+            )
+        with self.assertRaises(HTTPException) as limited:
+            main.request_auth_otp(
+                main.OTPRequest(email=registration.email, purpose="verify_email")
+            )
+        self.assertEqual(limited.exception.status_code, 429)
 
     def test_verification_documents_are_private_and_admin_reviewable(self):
         listing = self.create_listing()
@@ -340,7 +493,7 @@ class OwnerMarketplaceTests(unittest.TestCase):
             conn.close()
         finally:
             main.DB_PATH = original_db_path
-            os.environ["APP_ENV"] = "development"
+            os.environ["APP_ENV"] = "test"
         self.assertEqual(user_count, 0)
         self.assertEqual(equipment_count, 0)
 
@@ -364,7 +517,7 @@ class OwnerMarketplaceTests(unittest.TestCase):
         try:
             main.init_db()
         finally:
-            os.environ["APP_ENV"] = "development"
+            os.environ["APP_ENV"] = "test"
         with self.assertRaises(HTTPException) as denied:
             main.login_user(main.UserLogin(email="admin@smartequip.in", password="admin123"))
         self.assertEqual(denied.exception.status_code, 403)
@@ -540,7 +693,12 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 phone="9999999999",
             )
         )
-        other_actor = main.get_current_user(f"Bearer {other_owner['access_token']}")
+        conn = main.get_db_connection()
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (other_owner["id"],))
+        conn.commit()
+        conn.close()
+        other_token = main._create_jwt(other_owner["id"], "lender", "access", 30)
+        other_actor = main.get_current_user(f"Bearer {other_token}")
         with self.assertRaises(HTTPException) as denied:
             main.update_owner_equipment(
                 listing["id"],
@@ -597,7 +755,12 @@ class OwnerMarketplaceTests(unittest.TestCase):
                 phone="9999999999",
             )
         )
-        other_actor = main.get_current_user(f"Bearer {other_owner['access_token']}")
+        conn = main.get_db_connection()
+        conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (other_owner["id"],))
+        conn.commit()
+        conn.close()
+        other_token = main._create_jwt(other_owner["id"], "lender", "access", 30)
+        other_actor = main.get_current_user(f"Bearer {other_token}")
         with self.assertRaises(HTTPException) as denied:
             main.add_owner_payment(
                 main.OwnerPaymentCreate(

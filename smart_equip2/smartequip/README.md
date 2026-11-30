@@ -66,6 +66,7 @@ The application uses a **React + TypeScript + Vite** frontend, a **Python FastAP
 - **Automatic Swagger UI Docs**: Interactive API documentation available at `http://127.0.0.1:8000/docs`.
 - **Owner Operations**: Authenticated owner APIs manage listing lifecycle, private verification submissions, seasonal rates, inspection records, and maintenance history. Administrator-only endpoints review owner submissions.
 - **Administrative Controls**: New and edited listings remain hidden until approval. Administrator endpoints manage account and listing verification, account access, complaints, disputes, categories, operational summaries, and date-filtered reports.
+- **Email OTP Verification**: New renter and lender accounts must verify their email before signing in. OTPs expire after 10 minutes, are invalidated after five incorrect attempts, and requests are limited to five per email every 15 minutes. Development mode sends email when SMTP is configured and otherwise returns the code in the API response; tests never send real email. Other environments must configure SMTP (`SMTP_HOST`, `SMTP_FROM`, and, when required, `SMTP_PORT`, `SMTP_USERNAME`, and `SMTP_PASSWORD`) to deliver verification emails.
 
 Verification files are stored separately from public listing uploads and are served only through authenticated owner/administrator endpoints. The app does not collect Aadhaar or PAN numbers as text. Payment entries are manually entered by owners and are not confirmed by a payment provider. This local-development workflow is not a substitute for a production identity-verification provider or a production data-retention/security policy.
 
@@ -88,6 +89,25 @@ After signing in with a provisioned administrator account, open `/admin` to revi
 | **Server** | Uvicorn | ASGI web server |
 | **Database** | SQLite3 | Embedded persistent database |
 | **Validation** | Pydantic v2 | Request/response schema validation |
+
+### Development Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| **Visual Studio Code** | Source-code editing and project development |
+| **Git & GitHub** | Version control and source-code hosting |
+| **Node.js & npm** | Frontend runtime and package management |
+| **Python virtual environment & pip** | Isolated backend dependencies |
+| **TypeScript compiler & Vite** | Frontend type-checking, development server, and production builds |
+| **FastAPI Swagger UI** | Interactive backend API exploration and testing |
+| **Web browser developer tools** | Frontend debugging and responsive checks |
+
+### Hardware Requirements and Use
+
+- A laptop, desktop, or smartphone with a modern web browser can access SmartEquip; no special hardware is required to run the application.
+- A device camera is optional and can be used to capture equipment photos from the owner dashboard.
+- Tractors, harvesters, tillers, and other agricultural machinery are the physical assets listed and coordinated through the marketplace.
+- The application does not currently connect to machinery sensors, GPS trackers, or other IoT devices. Dispatch and availability are managed through the web application.
 
 ---
 

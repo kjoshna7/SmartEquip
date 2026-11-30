@@ -21,8 +21,10 @@ def create_admin_account(email: str, name: str, village: str, phone: str, passwo
         conn.close()
         raise ValueError("That email already belongs to an account; choose a different email.")
     conn.execute(
-        """INSERT INTO users (name, email, password, role, village, phone)
-        VALUES (?, ?, ?, 'admin', ?, ?)""",
+        """INSERT INTO users (
+            name, email, password, role, village, phone,
+            email_verified, account_verification_status
+        ) VALUES (?, ?, ?, 'admin', ?, ?, 1, 'verified')""",
         (
             name.strip(),
             normalized_email,

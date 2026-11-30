@@ -169,6 +169,8 @@ def get_current_user(authorization: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="User no longer exists.")
     if user["is_active"] == 0:
         raise HTTPException(status_code=403, detail="This account is blocked.")
+    if user["role"] in {"renter", "lender", "farmer", "owner"} and not user["email_verified"]:
+        raise HTTPException(status_code=403, detail="Verify your email address before signing in.")
     return dict(user)
 
 
@@ -234,9 +236,13 @@ def init_db():
         purpose TEXT NOT NULL,
         expires_at TIMESTAMP NOT NULL,
         used INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """)
+    otp_columns = {row["name"] for row in cursor.execute("PRAGMA table_info(password_otps)").fetchall()}
+    if "attempts" not in otp_columns:
+        cursor.execute("ALTER TABLE password_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
 
     # Equipment table with equipment_subtype field for ALL equipment
     cursor.execute("""
@@ -574,9 +580,18 @@ def init_db():
         cursor.executemany("""
         INSERT INTO users (
             name, name_kannada, email, password, role, village, phone,
-            account_verification_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'verified')
+            email_verified, account_verification_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'verified')
         """, hashed_demo_users)
+        conn.commit()
+
+    if _demo_mode_enabled():
+        cursor.execute("""
+        UPDATE users SET email_verified = 1
+        WHERE LOWER(email) IN (
+            'renter@smartequip.in', 'lender@smartequip.in', 'frontdesk@smartequip.in'
+        )
+        """)
         conn.commit()
 
     cursor.execute("SELECT id, password FROM users")
@@ -4320,10 +4335,7 @@ def register_user(payload: UserRegister):
     cursor.execute("SELECT * FROM users WHERE id = ?", (new_id,))
     row = cursor.fetchone()
     conn.close()
-    user = dict(row)
-    user["access_token"] = _create_jwt(new_id, normalized_role, "access", 30)
-    user["refresh_token"] = _create_jwt(new_id, normalized_role, "refresh", 60 * 24 * 7)
-    return user
+    return dict(row)
 
 
 @app.post("/api/auth/demo-login", response_model=UserResponse)
@@ -4347,6 +4359,8 @@ def demo_login(payload: DemoLogin):
         raise HTTPException(status_code=404, detail="User not found.")
     if not user["is_active"]:
         raise HTTPException(status_code=403, detail="This account is blocked.")
+    if user["role"] in {"renter", "lender", "farmer", "owner"} and not user["email_verified"]:
+        raise HTTPException(status_code=403, detail="Verify your email address before signing in.")
     result = dict(user)
     result["access_token"] = _create_jwt(user["id"], normalized_role, "access", 30)
     result["refresh_token"] = _create_jwt(user["id"], normalized_role, "refresh", 60 * 24 * 7)
@@ -4364,6 +4378,8 @@ def login_user(payload: UserLogin):
         raise HTTPException(status_code=401, detail="Invalid credentials.")
     if not user["is_active"]:
         raise HTTPException(status_code=403, detail="This account is blocked.")
+    if user["role"] in {"renter", "lender", "farmer", "owner"} and not user["email_verified"]:
+        raise HTTPException(status_code=403, detail="Verify your email address before signing in.")
     if not str(user["password"]).startswith("pbkdf2_sha256$"):
         conn = get_db_connection()
         conn.execute("UPDATE users SET password = ? WHERE id = ?", (_hash_password(payload.password), user["id"]))
@@ -4388,6 +4404,8 @@ def refresh_auth(payload: RefreshRequest):
     conn.close()
     if not user or not user["is_active"]:
         raise HTTPException(status_code=401, detail="Account unavailable.")
+    if user["role"] in {"renter", "lender", "farmer", "owner"} and not user["email_verified"]:
+        raise HTTPException(status_code=403, detail="Verify your email address before signing in.")
     result = dict(user)
     result["access_token"] = _create_jwt(user["id"], user["role"], "access", 30)
     result["refresh_token"] = _create_jwt(user["id"], user["role"], "refresh", 60 * 24 * 7)
@@ -4397,12 +4415,52 @@ def refresh_auth(payload: RefreshRequest):
 @app.post("/api/auth/otp/request")
 def request_auth_otp(payload: OTPRequest):
     conn = get_db_connection()
-    user = conn.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", (payload.email.strip(),)).fetchone()
+    user = conn.execute(
+        "SELECT id, email_verified FROM users WHERE LOWER(email) = LOWER(?)",
+        (payload.email.strip(),),
+    ).fetchone()
     if payload.purpose == "reset_password" and not user:
         conn.close()
         raise HTTPException(status_code=404, detail="No account exists for this email.")
+    if payload.purpose == "verify_email":
+        if not user:
+            conn.close()
+            raise HTTPException(status_code=404, detail="No account exists for this email.")
+        if user["email_verified"]:
+            conn.close()
+            raise HTTPException(status_code=409, detail="This email address is already verified.")
+    recent_requests = conn.execute("""
+    SELECT COUNT(*) AS count FROM password_otps
+    WHERE LOWER(email) = LOWER(?) AND purpose = ?
+      AND created_at >= datetime('now', '-15 minutes')
+    """, (payload.email.strip(), payload.purpose)).fetchone()["count"]
+    if recent_requests >= 5:
+        conn.close()
+        raise HTTPException(status_code=429, detail="Too many OTP requests. Try again in 15 minutes.")
+    conn.close()
 
     otp = f"{secrets.randbelow(1000000):06d}"
+    app_environment = os.getenv("APP_ENV", "").strip().lower()
+    test_mode = app_environment == "test"
+    development_mode = app_environment == "development"
+    smtp_sender = os.getenv("SMTP_FROM", os.getenv("SMTP_USERNAME", "")).strip()
+    should_send_email = not test_mode and (
+        not development_mode
+        or bool(os.getenv("SMTP_HOST", "").strip() and smtp_sender)
+    )
+    if should_send_email:
+        subject = "SmartEquip email verification code" if payload.purpose == "verify_email" else "SmartEquip password reset code"
+        sent, error = _send_email_notification(
+            payload.email.strip(),
+            subject,
+            f"Your SmartEquip verification code is {otp}. It expires in 10 minutes. "
+            "If you did not request this code, you can ignore this email.",
+        )
+        if not sent:
+            logger.error("Could not send %s OTP email: %s", payload.purpose, error)
+            raise HTTPException(status_code=503, detail="Email delivery is unavailable. Please try again later.")
+
+    conn = get_db_connection()
     conn.execute("UPDATE password_otps SET used = 1 WHERE LOWER(email) = LOWER(?) AND purpose = ?",
                  (payload.email.strip(), payload.purpose))
     conn.execute("""
@@ -4413,11 +4471,7 @@ def request_auth_otp(payload: OTPRequest):
     conn.commit()
     conn.close()
 
-    if os.getenv("APP_ENV") == "production":
-        logger.info("Requested %s OTP for %s", payload.purpose, payload.email)
-    else:
-        logger.warning("Development OTP for %s: %s", payload.email, otp)
-    return {"message": "OTP sent.", "development_otp": otp if os.getenv("APP_ENV") != "production" else None}
+    return {"message": "OTP sent.", "development_otp": None if should_send_email else otp}
 
 
 @app.post("/api/auth/otp/verify")
@@ -4425,17 +4479,35 @@ def verify_auth_otp(payload: OTPVerify):
     conn = get_db_connection()
     row = conn.execute("""
     SELECT * FROM password_otps
-    WHERE LOWER(email) = LOWER(?) AND otp = ? AND purpose = ? AND used = 0
+    WHERE LOWER(email) = LOWER(?) AND purpose = ? AND used = 0
     ORDER BY id DESC LIMIT 1
-    """, (payload.email.strip(), payload.otp.strip(), payload.purpose)).fetchone()
+    """, (payload.email.strip(), payload.purpose)).fetchone()
     if not row:
         conn.close()
         raise HTTPException(status_code=400, detail="Invalid OTP.")
     if datetime.fromisoformat(row["expires_at"]) < datetime.utcnow():
+        conn.execute("UPDATE password_otps SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
         conn.close()
         raise HTTPException(status_code=400, detail="OTP expired.")
+    if row["attempts"] >= 5:
+        conn.execute("UPDATE password_otps SET used = 1 WHERE id = ?", (row["id"],))
+        conn.commit()
+        conn.close()
+        raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
+    if not hmac.compare_digest(str(row["otp"]), payload.otp.strip()):
+        attempts = row["attempts"] + 1
+        limit_reached = attempts >= 5
+        conn.execute(
+            "UPDATE password_otps SET attempts = ?, used = ? WHERE id = ?",
+            (attempts, int(limit_reached), row["id"]),
+        )
+        conn.commit()
+        conn.close()
+        if limit_reached:
+            raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Request a new code.")
+        raise HTTPException(status_code=400, detail="Invalid OTP.")
 
-    conn.execute("UPDATE password_otps SET used = 1 WHERE id = ?", (row["id"],))
     if payload.purpose == "reset_password":
         if not payload.new_password:
             conn.close()
@@ -4443,8 +4515,14 @@ def verify_auth_otp(payload: OTPVerify):
         conn.execute("UPDATE users SET password = ? WHERE LOWER(email) = LOWER(?)",
                      (_hash_password(payload.new_password), payload.email.strip()))
     else:
-        conn.execute("UPDATE users SET email_verified = 1 WHERE LOWER(email) = LOWER(?)",
-                     (payload.email.strip(),))
+        cursor = conn.execute(
+            "UPDATE users SET email_verified = 1 WHERE LOWER(email) = LOWER(?)",
+            (payload.email.strip(),),
+        )
+        if cursor.rowcount == 0:
+            conn.close()
+            raise HTTPException(status_code=404, detail="No account exists for this email.")
+    conn.execute("UPDATE password_otps SET used = 1 WHERE id = ?", (row["id"],))
     conn.commit()
     conn.close()
     return {"message": "Verification completed."}

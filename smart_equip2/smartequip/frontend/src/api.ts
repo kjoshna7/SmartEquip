@@ -84,6 +84,44 @@ export async function registerUser(data: UserRegister): Promise<User> {
   return response.json();
 }
 
+export type AuthOTPPurpose = 'verify_email' | 'reset_password';
+
+export interface AuthOTPResponse {
+  message: string;
+  development_otp?: string | null;
+}
+
+export async function requestAuthOtp(email: string, purpose: AuthOTPPurpose): Promise<AuthOTPResponse> {
+  const response = await fetch(`${API_BASE}/api/auth/otp/request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose })
+  });
+  const data = await response.json().catch(() => ({ detail: 'Could not request an OTP.' }));
+  if (!response.ok) {
+    throw new Error(data.detail || 'Could not request an OTP.');
+  }
+  return data;
+}
+
+export async function verifyAuthOtp(
+  email: string,
+  otp: string,
+  purpose: AuthOTPPurpose,
+  newPassword?: string
+): Promise<{ message: string }> {
+  const response = await fetch(`${API_BASE}/api/auth/otp/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, otp, purpose, new_password: newPassword })
+  });
+  const data = await response.json().catch(() => ({ detail: 'Could not verify the OTP.' }));
+  if (!response.ok) {
+    throw new Error(data.detail || 'Could not verify the OTP.');
+  }
+  return data;
+}
+
 /**
  * Uploads machinery photograph from live camera capture or device gallery
  */

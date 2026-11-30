@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Tractor, User as UserIcon, ShieldCheck, ArrowRight, AlertCircle, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { requestAuthOtp, verifyAuthOtp } from '../api';
 
 export const Login: React.FC = () => {
   const [selectedRole, setSelectedRole] = useState<'renter' | 'lender'>('renter');
@@ -9,6 +10,10 @@ export const Login: React.FC = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [verificationRequired, setVerificationRequired] = useState(false);
+  const [verificationOtpSent, setVerificationOtpSent] = useState(false);
+  const [verificationOtp, setVerificationOtp] = useState('');
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
 
   const { loginCustom, loginDemo, loading } = useAuth();
   const navigate = useNavigate();
@@ -22,6 +27,40 @@ export const Login: React.FC = () => {
       navigate('/');
     } catch (err: any) {
       setError(err.message || 'Login failed. Please check credentials.');
+      setVerificationRequired(err.message?.includes('Verify your email address') || false);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendVerificationOtp = async () => {
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const result = await requestAuthOtp(email, 'verify_email');
+      setVerificationOtpSent(true);
+      setVerificationNotice(
+        result.development_otp
+          ? `Development OTP: ${result.development_otp}`
+          : 'A verification code has been sent to your email address.'
+      );
+    } catch (err: any) {
+      setError(err.message || 'Could not send the verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyExistingAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await verifyAuthOtp(email, verificationOtp, 'verify_email');
+      await loginCustom(email, password);
+      navigate('/');
+    } catch (err: any) {
+      setError(err.message || 'Could not verify the email address.');
     } finally {
       setIsSubmitting(false);
     }
@@ -141,6 +180,55 @@ export const Login: React.FC = () => {
             <ArrowRight size={18} />
           </button>
         </form>
+
+        {verificationRequired && (
+          <div className="mt-4">
+            {!verificationOtpSent ? (
+              <button
+                type="button"
+                onClick={handleSendVerificationOtp}
+                disabled={isSubmitting || !email}
+                className="btn btn-outline btn-block"
+              >
+                Send email verification code
+              </button>
+            ) : (
+              <>
+                {verificationNotice && (
+                  <div className="alert alert-warning mt-3" role="status">{verificationNotice}</div>
+                )}
+                <form onSubmit={handleVerifyExistingAccount} className="auth-form mt-3">
+                  <div className="form-group mb-4">
+                    <label htmlFor="loginVerificationOtp" className="form-label">Email verification code</label>
+                    <input
+                      id="loginVerificationOtp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      pattern="[0-9]{6}"
+                      required
+                      value={verificationOtp}
+                      onChange={(event) => setVerificationOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="form-control"
+                    />
+                  </div>
+                  <button type="submit" disabled={isSubmitting} className="btn btn-primary btn-block">
+                    Verify Email and Sign In
+                  </button>
+                </form>
+                <button
+                  type="button"
+                  onClick={handleSendVerificationOtp}
+                  disabled={isSubmitting}
+                  className="btn btn-outline btn-block mt-3"
+                >
+                  Resend code
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="auth-footer mt-6 text-center">
           <p className="text-slate-600">

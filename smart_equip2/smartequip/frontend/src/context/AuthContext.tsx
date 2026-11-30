@@ -6,7 +6,7 @@ interface AuthContextType {
   user: User | null;
   loginDemo: (role: 'renter' | 'lender' | 'frontdesk') => Promise<void>;
   loginCustom: (email: string, pass: string) => Promise<void>;
-  register: (data: UserRegister) => Promise<void>;
+  register: (data: UserRegister) => Promise<User>;
   logout: () => void;
   loading: boolean;
 }
@@ -18,7 +18,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const saved = localStorage.getItem('smartequip_user');
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsedUser = JSON.parse(saved) as User;
+        if (
+          parsedUser.email_verified === false &&
+          ['renter', 'lender', 'farmer', 'owner'].includes(parsedUser.role)
+        ) {
+          localStorage.removeItem('smartequip_user');
+          return null;
+        }
+        return parsedUser;
       } catch (e) {
         return null;
       }
@@ -86,9 +94,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const register = async (data: UserRegister) => {
     setLoading(true);
     try {
-      const u = await registerUser(data);
-      setUser(u);
-      localStorage.setItem('smartequip_user', JSON.stringify(u));
+      return await registerUser(data);
     } finally {
       setLoading(false);
     }
